@@ -1,0 +1,6 @@
+{
+  "name": "LexiElo",
+  "description": "Competitive Elo-ranked 5-letter word arena with dynamic difficulty, smart word coach diagnostics, and a moderated community hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
