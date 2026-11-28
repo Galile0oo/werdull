@@ -7,6 +7,7 @@ export type NavTab =
   | 'leaderboard'
   | 'clubs'
   | 'community'
+  | 'social'
   | 'profile'
   | 'customize';
 
@@ -21,6 +22,16 @@ export type WordLength = 5 | 6 | 7;
 export type LengthPreference = 5 | 6 | 7 | 'random' | 'dynamic';
 
 export type TileStatus = 'correct' | 'present' | 'absent' | 'empty' | 'tbd';
+
+export type UsernameFontId =
+  | 'default'
+  | 'playfair'
+  | 'jetbrains'
+  | 'cinzel'
+  | 'orbitron'
+  | 'space'
+  | 'fredoka'
+  | 'bebas';
 
 export type DifficultyTier = 'easy' | 'medium' | 'hard' | 'grandmaster';
 
@@ -89,6 +100,7 @@ export interface ClubChatMessage {
   authorUnrated?: boolean;
   authorTag?: AchievementId | null;
   authorUsernameColor?: string;
+  authorUsernameFont?: UsernameFontId;
   text: string;
   createdAt: string;
   likes: number;
@@ -228,10 +240,43 @@ export interface FriendRecord {
   equippedTag?: AchievementId | null;
   clubTag?: string | null;
   usernameColor?: string;
+  usernameFont?: UsernameFontId;
   winRate: number;
   winStreak: number;
   gamesPlayed: number;
   addedAt: string;
+  friendshipId?: string;
+  status?: 'accepted' | 'pending';
+  isOnline?: boolean;
+}
+
+export interface ChatRoom {
+  id: string;
+  name: string;
+  isGroup: boolean;
+  memberIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderUsername: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface CustomChallengeRecord {
+  id?: string;
+  code: string;
+  creatorId: string;
+  creatorUsername: string;
+  mode: 'standard' | 'custom';
+  wordLength: WordLength;
+  words: string[];
+  createdAt?: string;
 }
 
 export type NotificationCategory =
@@ -262,6 +307,7 @@ export interface PlayerModalTarget {
   equippedTag?: AchievementId | null;
   clubTag?: string | null;
   usernameColor?: string;
+  usernameFont?: UsernameFontId;
   winRate: number;
   winStreak: number;
   gamesPlayed: number;
@@ -323,6 +369,7 @@ export interface TournamentTrophy {
 export interface PlayerProfile {
   username: string;
   usernameColor?: string;
+  usernameFont?: UsernameFontId;
   avatar: string;
   bannerId: string;
   countryCode: string;
@@ -384,6 +431,7 @@ export interface CommentItem {
   authorTag?: AchievementId | null;
   authorClubTag?: string | null;
   authorUsernameColor?: string;
+  authorUsernameFont?: UsernameFontId;
   text: string;
   createdAt: string;
 }
@@ -399,6 +447,7 @@ export interface CommunityPost {
   authorTag?: AchievementId | null;
   authorClubTag?: string | null;
   authorUsernameColor?: string;
+  authorUsernameFont?: UsernameFontId;
   caption: string;
   createdAt: string;
   likes: number;
@@ -432,6 +481,7 @@ export interface LeaderboardEntry {
   equippedTag?: AchievementId | null;
   clubTag?: string | null;
   usernameColor?: string;
+  usernameFont?: UsernameFontId;
   winRate: number;
   winStreak: number;
   gamesPlayed: number;
@@ -492,6 +542,7 @@ export interface TournamentParticipant {
   equippedTag?: AchievementId | null;
   clubTag?: string | null;
   usernameColor?: string;
+  usernameFont?: UsernameFontId;
   points: number;
   wins: number;
   gamesPlayed: number;
@@ -521,6 +572,23 @@ export interface ActiveGameSession {
   lengthPref: LengthPreference;
   hardMode: boolean;
   challengeCode?: string;
+  challengeMode?: 'standard' | 'custom';
+  challengeCreator?: string;
+  challengeTokens?: {
+    cipherHex: string;
+    salt: string;
+  }[];
+  challengeRoundIndex?: number;
+  challengeTotalRounds?: number;
+  challengeRoundResults?: {
+    word: string;
+    won: boolean;
+    resigned?: boolean;
+    guessesUsed: number;
+    guesses: string[];
+    evaluations: TileStatus[][];
+    durationMs?: number;
+  }[];
   targetToken: {
     cipherHex: string;
     salt: string;

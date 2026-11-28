@@ -9,16 +9,21 @@ import {
 import {
   AchievementId,
   ActiveGameSession,
+  ChatMessage,
+  ChatRoom,
   Club,
   ClubEmblemId,
   CommunityPost,
+  CustomChallengeRecord,
   NavTab,
   PlayerProfile,
   ThemeSettings,
+  WordLength,
 } from '../types/game';
-import { StoredAccountData } from '../utils/auth';
+import { normalizeUsername, StoredAccountData } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
 import { DEFAULT_THEME_SETTINGS, normalizeUiThemeId } from '../utils/themes';
+import { normalizeUsernameFontId } from '../utils/usernameFonts';
 import { ACHIEVEMENT_DEFINITIONS } from '../utils/wordleEngine';
 import { supabase } from './supabase';
 
@@ -33,6 +38,7 @@ export interface SupabaseProfileRow {
   bio?: string | null;
   title?: string | null;
   username_color?: string | null;
+  username_font?: string | null;
   banner_gradient?: string | null;
   avatar_url?: string | null;
   club_id?: string | null;
@@ -219,11 +225,18 @@ export function mapSupabaseRowToStoredAccount(
     ),
   };
 
+  const usernameFont = normalizeUsernameFontId(
+    row.username_font ??
+      (typeof meta.usernameFont === 'string' ? meta.usernameFont : null) ??
+      existingProfile?.usernameFont
+  );
+
   const profile: PlayerProfile = {
     ...INITIAL_PLAYER_PROFILE,
     ...(existingProfile || {}),
     username: row.username || existingProfile?.username || 'Player',
     usernameColor: row.username_color || '#ffffff',
+    usernameFont,
     avatar: row.avatar_url ? row.avatar_url : DEFAULT_AVATAR,
     bannerId,
     countryCode: countryOpt.code,
@@ -313,6 +326,12 @@ export function mapCommunityRowToPost(
     authorTag: authorProfile?.equippedTag ?? null,
     authorClubTag: clubTag,
     authorUsernameColor: authorProfile?.usernameColor || '#ffffff',
+    authorUsernameFont: normalizeUsernameFontId(
+      authorProfile?.usernameFont ||
+        (typeof meta.authorUsernameFont === 'string'
+          ? meta.authorUsernameFont
+          : null)
+    ),
     caption:
       row.content ??
       row.message ??
@@ -412,14 +431,27 @@ export function clearSessionBoard(): void {
 
 // --- Supabase Database Operations ---
 
+function isMissingFontColumnError(err: {
+  code?: string;
+  message?: string;
+} | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    Boolean(err.message?.toLowerCase().includes('username_font'))
+  );
+}
+
 export async function insertInitialProfile(params: {
   id: string;
   username: string;
   country: string;
 }): Promise<{ data: SupabaseProfileRow | null; error: string | null }> {
-  const row = {
+  const cleanUsername = normalizeUsername(params.username);
+  const baseRow = {
     id: params.id,
-    username: params.username.trim(),
+    username: cleanUsername,
     country: params.country,
     elo: 1200,
     puzzle_elo: 1200,
@@ -432,16 +464,37 @@ export async function insertInitialProfile(params: {
     avatar_url: '',
   };
 
+  const rowWithFont = {
+    ...baseRow,
+    username_font: 'default',
+  };
+
   const { data, error } = await supabase
     .from('profiles')
-    .insert(row)
+    .insert(rowWithFont)
     .select('*')
     .maybeSingle();
 
-  if (error) {
-    return { data: null, error: error.message };
+  if (!error) {
+    return { data: (data as SupabaseProfileRow) || rowWithFont, error: null };
   }
-  return { data: (data as SupabaseProfileRow) || row, error: null };
+
+  if (isMissingFontColumnError(error)) {
+    const retry = await supabase
+      .from('profiles')
+      .insert(baseRow)
+      .select('*')
+      .maybeSingle();
+    if (!retry.error) {
+      return {
+        data: (retry.data as SupabaseProfileRow) || baseRow,
+        error: null,
+      };
+    }
+    return { data: null, error: retry.error.message };
+  }
+
+  return { data: null, error: error.message };
 }
 
 export async function fetchProfileById(
@@ -478,28 +531,32 @@ export async function isUsernameTakenInProfiles(
   username: string,
   excludeUserId?: string
 ): Promise<boolean> {
-  const clean = username.trim();
+  const clean = normalizeUsername(username);
   if (!clean) return false;
   let query = supabase
     .from('profiles')
     .select('id, username')
     .ilike('username', clean)
-    .limit(1);
+    .limit(10);
   if (excludeUserId) {
     query = query.neq('id', excludeUserId);
   }
   const { data, error } = await query;
   if (error || !data) return false;
-  return data.length > 0;
+  const cleanLower = clean.toLowerCase();
+  return data.some(
+    (row) =>
+      typeof row.username === 'string' &&
+      normalizeUsername(row.username).toLowerCase() === cleanLower
+  );
 }
 
 export async function syncProfileToSupabase(
   userId: string,
   profile: PlayerProfile
 ): Promise<{ ok: boolean; error?: string }> {
-  const payload = {
-    id: userId,
-    username: profile.username,
+  const baseFields = {
+    username: normalizeUsername(profile.username),
     country: profile.countryCode,
     elo: profile.elo,
     puzzle_elo: profile.puzzleRating,
@@ -512,35 +569,49 @@ export async function syncProfileToSupabase(
     avatar_url: profile.avatar === DEFAULT_AVATAR ? '' : profile.avatar,
   };
 
+  const fieldsWithFont = {
+    ...baseFields,
+    username_font: normalizeUsernameFontId(profile.usernameFont),
+  };
+
   const { error: updateErr } = await supabase
     .from('profiles')
-    .update({
-      username: payload.username,
-      country: payload.country,
-      elo: payload.elo,
-      puzzle_elo: payload.puzzle_elo,
-      wins: payload.wins,
-      losses: payload.losses,
-      bio: payload.bio,
-      title: payload.title,
-      username_color: payload.username_color,
-      banner_gradient: payload.banner_gradient,
-      avatar_url: payload.avatar_url,
-    })
+    .update(fieldsWithFont)
     .eq('id', userId);
 
   if (!updateErr) {
     return { ok: true };
   }
 
+  if (isMissingFontColumnError(updateErr)) {
+    const retryUpdate = await supabase
+      .from('profiles')
+      .update(baseFields)
+      .eq('id', userId);
+    if (!retryUpdate.error) {
+      return { ok: true };
+    }
+  }
+
   const { error: upsertErr } = await supabase
     .from('profiles')
-    .upsert(payload, { onConflict: 'id' });
+    .upsert({ id: userId, ...fieldsWithFont }, { onConflict: 'id' });
 
-  if (upsertErr) {
-    return { ok: false, error: upsertErr.message };
+  if (!upsertErr) {
+    return { ok: true };
   }
-  return { ok: true };
+
+  if (isMissingFontColumnError(upsertErr)) {
+    const retryUpsert = await supabase
+      .from('profiles')
+      .upsert({ id: userId, ...baseFields }, { onConflict: 'id' });
+    if (!retryUpsert.error) {
+      return { ok: true };
+    }
+    return { ok: false, error: retryUpsert.error.message };
+  }
+
+  return { ok: false, error: upsertErr.message };
 }
 
 export async function fetchCommunityMessagesRaw(): Promise<{
@@ -737,4 +808,466 @@ export async function createClubInSupabase(params: {
   }
 
   return { data: null, error: lastError };
+}
+
+// --- Friendships (`public.friendships`) ---
+
+export interface SupabaseFriendshipRow {
+  id: string;
+  user_id: string;
+  friend_id: string;
+  status?: string | null;
+  created_at?: string | null;
+}
+
+export async function fetchFriendshipsForUser(userId: string): Promise<{
+  data: SupabaseFriendshipRow[];
+  error: string | null;
+}> {
+  const first = await supabase
+    .from('friendships')
+    .select('*')
+    .or(`user_id.eq.${userId},friend_id.eq.${userId}`)
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (!first.error) {
+    return {
+      data: (first.data as SupabaseFriendshipRow[]) || [],
+      error: null,
+    };
+  }
+
+  if (
+    first.error.message.toLowerCase().includes('created_at') ||
+    first.error.code === '42703' ||
+    first.error.code === 'PGRST204'
+  ) {
+    const fallback = await supabase
+      .from('friendships')
+      .select('*')
+      .or(`user_id.eq.${userId},friend_id.eq.${userId}`)
+      .limit(200);
+    if (!fallback.error) {
+      return {
+        data: (fallback.data as SupabaseFriendshipRow[]) || [],
+        error: null,
+      };
+    }
+    return { data: [], error: fallback.error.message };
+  }
+
+  return { data: [], error: first.error.message };
+}
+
+export async function addFriendshipInSupabase(params: {
+  userId: string;
+  friendId: string;
+}): Promise<{ data: SupabaseFriendshipRow | null; error: string | null }> {
+  const { userId, friendId } = params;
+  if (!userId || !friendId || userId === friendId) {
+    return { data: null, error: 'Cannot add yourself as a friend.' };
+  }
+
+  const existingRes = await supabase
+    .from('friendships')
+    .select('*')
+    .or(
+      `and(user_id.eq.${userId},friend_id.eq.${friendId}),and(user_id.eq.${friendId},friend_id.eq.${userId})`
+    )
+    .limit(1);
+
+  if (!existingRes.error && existingRes.data && existingRes.data.length > 0) {
+    return {
+      data: existingRes.data[0] as SupabaseFriendshipRow,
+      error: null,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('friendships')
+    .insert({
+      user_id: userId,
+      friend_id: friendId,
+      status: 'accepted',
+    })
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    return { data: null, error: error.message };
+  }
+
+  return {
+    data: (data as SupabaseFriendshipRow) || {
+      id: `fr_${Date.now()}`,
+      user_id: userId,
+      friend_id: friendId,
+      status: 'accepted',
+      created_at: new Date().toISOString(),
+    },
+    error: null,
+  };
+}
+
+export async function removeFriendshipInSupabase(params: {
+  userId: string;
+  friendId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { userId, friendId } = params;
+  const { error } = await supabase
+    .from('friendships')
+    .delete()
+    .or(
+      `and(user_id.eq.${userId},friend_id.eq.${friendId}),and(user_id.eq.${friendId},friend_id.eq.${userId})`
+    );
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
+}
+
+// --- Direct & Group Chat (`public.chat_rooms` & `public.chat_messages`) ---
+
+export interface SupabaseChatRoomRow {
+  id: string;
+  name?: string | null;
+  is_group?: boolean | null;
+  member_ids?: unknown;
+  created_by?: string | null;
+  created_at?: string | null;
+}
+
+export interface SupabaseChatMessageRow {
+  id: string;
+  room_id: string;
+  sender_id: string;
+  sender_username?: string | null;
+  content?: string | null;
+  created_at?: string | null;
+}
+
+export function mapChatRoomRow(row: SupabaseChatRoomRow): ChatRoom {
+  const rawMembers = Array.isArray(row.member_ids)
+    ? row.member_ids.map((m) => String(m)).filter(Boolean)
+    : [];
+  return {
+    id: String(row.id),
+    name: typeof row.name === 'string' ? row.name : '',
+    isGroup: Boolean(row.is_group),
+    memberIds: Array.from(new Set(rawMembers)),
+    createdBy: row.created_by ? String(row.created_by) : '',
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapChatMessageRow(row: SupabaseChatMessageRow): ChatMessage {
+  return {
+    id: String(row.id),
+    roomId: String(row.room_id),
+    senderId: String(row.sender_id),
+    senderUsername: row.sender_username || 'Player',
+    content: row.content || '',
+    createdAt: formatRelativeTimestamp(row.created_at),
+  };
+}
+
+export async function fetchChatRoomsForUser(userId: string): Promise<{
+  data: ChatRoom[];
+  error: string | null;
+}> {
+  // Query directly without strict FK joins so rooms never fail to load
+  const first = await supabase
+    .from('chat_rooms')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (!first.error) {
+    const rooms = ((first.data as SupabaseChatRoomRow[]) || [])
+      .map(mapChatRoomRow)
+      .filter((room) => room.memberIds.includes(userId));
+    return { data: rooms, error: null };
+  }
+
+  if (
+    first.error.message.toLowerCase().includes('created_at') ||
+    first.error.code === '42703' ||
+    first.error.code === 'PGRST204'
+  ) {
+    const fallback = await supabase.from('chat_rooms').select('*').limit(200);
+    if (!fallback.error) {
+      const rooms = ((fallback.data as SupabaseChatRoomRow[]) || [])
+        .map(mapChatRoomRow)
+        .filter((room) => room.memberIds.includes(userId));
+      return { data: rooms, error: null };
+    }
+    return { data: [], error: fallback.error.message };
+  }
+
+  return { data: [], error: first.error.message };
+}
+
+export async function createChatRoomInSupabase(params: {
+  name: string;
+  isGroup: boolean;
+  memberIds: string[];
+  createdBy: string;
+}): Promise<{ data: ChatRoom | null; error: string | null }> {
+  const uniqueMembers = Array.from(
+    new Set([params.createdBy, ...params.memberIds].filter(Boolean))
+  );
+  const { data, error } = await supabase
+    .from('chat_rooms')
+    .insert({
+      name: params.name.trim(),
+      is_group: params.isGroup,
+      member_ids: uniqueMembers,
+      created_by: params.createdBy,
+    })
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    return { data: null, error: error.message };
+  }
+
+  if (data) {
+    return { data: mapChatRoomRow(data as SupabaseChatRoomRow), error: null };
+  }
+
+  return {
+    data: {
+      id: `room_${Date.now()}`,
+      name: params.name.trim(),
+      isGroup: params.isGroup,
+      memberIds: uniqueMembers,
+      createdBy: params.createdBy,
+      createdAt: new Date().toISOString(),
+    },
+    error: null,
+  };
+}
+
+export async function fetchChatMessagesForRoom(roomId: string): Promise<{
+  data: ChatMessage[];
+  error: string | null;
+}> {
+  // Query directly without strict FK joins so messages never fail to load
+  const first = await supabase
+    .from('chat_messages')
+    .select('*')
+    .eq('room_id', roomId)
+    .order('created_at', { ascending: true })
+    .limit(200);
+
+  if (!first.error) {
+    return {
+      data: ((first.data as SupabaseChatMessageRow[]) || []).map(
+        mapChatMessageRow
+      ),
+      error: null,
+    };
+  }
+
+  if (
+    first.error.message.toLowerCase().includes('created_at') ||
+    first.error.code === '42703' ||
+    first.error.code === 'PGRST204'
+  ) {
+    const fallback = await supabase
+      .from('chat_messages')
+      .select('*')
+      .eq('room_id', roomId)
+      .limit(200);
+    if (!fallback.error) {
+      return {
+        data: ((fallback.data as SupabaseChatMessageRow[]) || []).map(
+          mapChatMessageRow
+        ),
+        error: null,
+      };
+    }
+    return { data: [], error: fallback.error.message };
+  }
+
+  return { data: [], error: first.error.message };
+}
+
+export async function sendChatMessageInSupabase(params: {
+  roomId: string;
+  senderId: string;
+  senderUsername: string;
+  content: string;
+}): Promise<{ data: ChatMessage | null; error: string | null }> {
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .insert({
+      room_id: params.roomId,
+      sender_id: params.senderId,
+      sender_username: params.senderUsername,
+      content: params.content,
+    })
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    return { data: null, error: error.message };
+  }
+
+  if (data) {
+    return {
+      data: mapChatMessageRow(data as SupabaseChatMessageRow),
+      error: null,
+    };
+  }
+
+  return {
+    data: {
+      id: `msg_${Date.now()}`,
+      roomId: params.roomId,
+      senderId: params.senderId,
+      senderUsername: params.senderUsername,
+      content: params.content,
+      createdAt: 'Just now',
+    },
+    error: null,
+  };
+}
+
+// --- Custom Friend Challenges (`public.custom_challenges`) ---
+
+export interface SupabaseCustomChallengeRow {
+  id: string;
+  code: string;
+  creator_id?: string | null;
+  creator_username?: string | null;
+  mode?: string | null;
+  word_length?: number | null;
+  words?: unknown;
+  created_at?: string | null;
+}
+
+export function mapCustomChallengeRow(
+  row: SupabaseCustomChallengeRow
+): CustomChallengeRecord {
+  const len: WordLength =
+    row.word_length === 6 || row.word_length === 7 ? row.word_length : 5;
+  const words = Array.isArray(row.words)
+    ? row.words
+        .map((w) => String(w).trim().toUpperCase())
+        .filter((w) => /^[A-Z]+$/.test(w) && w.length === len)
+    : [];
+  return {
+    id: String(row.id),
+    code: String(row.code).trim().toUpperCase(),
+    creatorId: row.creator_id ? String(row.creator_id) : '',
+    creatorUsername: row.creator_username || 'Player',
+    mode: row.mode === 'custom' ? 'custom' : 'standard',
+    wordLength: len,
+    words,
+    createdAt: row.created_at || undefined,
+  };
+}
+
+export async function createCustomChallengeInSupabase(params: {
+  code: string;
+  creatorId: string;
+  creatorUsername: string;
+  mode: 'standard' | 'custom';
+  wordLength: WordLength;
+  words: string[];
+}): Promise<{ data: CustomChallengeRecord | null; error: string | null }> {
+  const normalizedCode = params.code.trim().toUpperCase();
+  const normalizedWords = params.words.map((w) => w.trim().toUpperCase());
+
+  const { data, error } = await supabase
+    .from('custom_challenges')
+    .insert({
+      code: normalizedCode,
+      creator_id: params.creatorId,
+      creator_username: params.creatorUsername,
+      mode: params.mode,
+      word_length: params.wordLength,
+      words: normalizedWords,
+    })
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    return { data: null, error: error.message };
+  }
+
+  if (data) {
+    return {
+      data: mapCustomChallengeRow(data as SupabaseCustomChallengeRow),
+      error: null,
+    };
+  }
+
+  return {
+    data: {
+      id: `ch_${Date.now()}`,
+      code: normalizedCode,
+      creatorId: params.creatorId,
+      creatorUsername: params.creatorUsername,
+      mode: params.mode,
+      wordLength: params.wordLength,
+      words: normalizedWords,
+      createdAt: new Date().toISOString(),
+    },
+    error: null,
+  };
+}
+
+export async function fetchCustomChallengeByCode(code: string): Promise<{
+  data: CustomChallengeRecord | null;
+  error: string | null;
+}> {
+  const normalizedCode = code.trim().toUpperCase();
+  if (!normalizedCode) {
+    return { data: null, error: null };
+  }
+
+  const first = await supabase
+    .from('custom_challenges')
+    .select('*')
+    .eq('code', normalizedCode)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!first.error) {
+    return {
+      data: first.data
+        ? mapCustomChallengeRow(first.data as SupabaseCustomChallengeRow)
+        : null,
+      error: null,
+    };
+  }
+
+  if (
+    first.error.message.toLowerCase().includes('created_at') ||
+    first.error.code === '42703' ||
+    first.error.code === 'PGRST204'
+  ) {
+    const fallback = await supabase
+      .from('custom_challenges')
+      .select('*')
+      .eq('code', normalizedCode)
+      .limit(1)
+      .maybeSingle();
+    if (!fallback.error) {
+      return {
+        data: fallback.data
+          ? mapCustomChallengeRow(fallback.data as SupabaseCustomChallengeRow)
+          : null,
+        error: null,
+      };
+    }
+    return { data: null, error: fallback.error.message };
+  }
+
+  return { data: null, error: first.error.message };
 }

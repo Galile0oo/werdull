@@ -12,6 +12,7 @@ import {
 import { Club, MatchRecord, PlayerProfile, PlaySubMode } from '../types/game';
 import { getTodayDateKey } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { getLeagueTier } from '../utils/wordleEngine';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
@@ -68,11 +69,10 @@ export function HomeDashboard({
               <ClubTagBadge tag={userClub?.tag} />
               <PlayerTag tagId={profile.equippedTag} />
               <h1
-                style={
-                  profile.usernameColor
-                    ? { color: profile.usernameColor }
-                    : undefined
-                }
+                style={getUsernameStyle(
+                  profile.usernameColor,
+                  profile.usernameFont
+                )}
                 className="font-display font-bold text-xl sm:text-2xl text-[var(--text-primary)] truncate"
               >
                 {profile.username}

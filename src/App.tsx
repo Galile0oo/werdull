@@ -21,6 +21,7 @@ import { ClubTagBadge } from './components/PlayerTag';
 import { ProfileView } from './components/ProfileView';
 import { PuzzlesView } from './components/PuzzlesView';
 import { Sidebar } from './components/Sidebar';
+import { SocialHub } from './components/SocialHub';
 import { ThemeCustomizer } from './components/ThemeCustomizer';
 import { TournamentsView } from './components/TournamentsView';
 import { WerdullLogo } from './components/WerdullLogo';
@@ -34,10 +35,17 @@ import {
 import { getAnswerPoolByLength } from './data/words';
 import { supabase, toWerdullAuthEmail } from './lib/supabase';
 import {
+  addFriendshipInSupabase,
   clearSessionBoard,
+  createChatRoomInSupabase,
   createClubInSupabase,
+  createCustomChallengeInSupabase,
+  fetchChatMessagesForRoom,
+  fetchChatRoomsForUser,
   fetchClubsRaw,
   fetchCommunityMessagesRaw,
+  fetchCustomChallengeByCode,
+  fetchFriendshipsForUser,
   fetchLeaderboardProfiles,
   fetchProfileById,
   insertInitialProfile,
@@ -47,13 +55,17 @@ import {
   mapCommunityRowToPost,
   mapSupabaseRowToStoredAccount,
   postCommunityMessageToSupabase,
+  removeFriendshipInSupabase,
   saveSessionBoard,
+  sendChatMessageInSupabase,
   syncProfileToSupabase,
   updateCommunityMessageLikesInSupabase,
 } from './lib/supabaseService';
 import {
   AchievementId,
   ActiveGameSession,
+  ChatMessage,
+  ChatRoom,
   Club,
   ClubAnnouncement,
   ClubChatMessage,
@@ -74,10 +86,17 @@ import {
   TileStatus,
   Tournament,
   TournamentFormat,
+  UsernameFontId,
   WordEntry,
   WordLength,
 } from './types/game';
-import { checkUsernameAvailability, StoredAccountData } from './utils/auth';
+import {
+  checkUsernameAvailability,
+  normalizeUsername,
+  StoredAccountData,
+} from './utils/auth';
+import { findDirectMessageRoom } from './utils/social';
+import { normalizeUsernameFontId } from './utils/usernameFonts';
 import { resolveCountryCode } from './utils/countryFlags';
 import {
   applyModerationPenalty,
@@ -121,10 +140,11 @@ function makeNotification(
 
 function buildFallbackAccountFromUser(user: User): StoredAccountData {
   const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const fallbackName =
+  const rawName =
     typeof meta.username === 'string' && meta.username.trim()
-      ? meta.username.trim()
+      ? meta.username
       : user.email?.split('@')[0] || 'Player';
+  const fallbackName = normalizeUsername(rawName) || 'Player';
   return mapSupabaseRowToStoredAccount(
     {
       id: user.id,
@@ -136,7 +156,10 @@ function buildFallbackAccountFromUser(user: User): StoredAccountData {
       losses: 0,
       bio: '',
       title: '',
-      username_color: '#ffffff',
+      username_color:
+        typeof meta.usernameColor === 'string' ? meta.usernameColor : '#ffffff',
+      username_font:
+        typeof meta.usernameFont === 'string' ? meta.usernameFont : 'default',
       banner_gradient: 'Slate',
       avatar_url: '',
     },
@@ -156,6 +179,16 @@ export default function App() {
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [clubs, setClubs] = useState<Club[]>([]);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
+  const [activeChatRoomId, setActiveChatRoomId] = useState<string | null>(null);
+  const [chatMessagesByRoom, setChatMessagesByRoom] = useState<
+    Record<string, ChatMessage[]>
+  >({});
+  const [loadingMessages, setLoadingMessages] = useState<boolean>(false);
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [socialError, setSocialError] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
@@ -175,16 +208,21 @@ export default function App() {
 
   const activeAccountRef = useRef<StoredAccountData | null>(null);
   activeAccountRef.current = activeAccount;
+  const activeChatRoomIdRef = useRef<string | null>(null);
+  activeChatRoomIdRef.current = activeChatRoomId;
   const hydratingUserIdRef = useRef<string | null>(null);
 
   const refreshSharedData = useCallback(
     async (currentUserId?: string) => {
       if (!currentUserId) return;
-      const [profilesRes, clubsRes, messagesRes] = await Promise.all([
-        fetchLeaderboardProfiles(),
-        fetchClubsRaw(),
-        fetchCommunityMessagesRaw(),
-      ]);
+      const [profilesRes, clubsRes, messagesRes, friendshipsRes, roomsRes] =
+        await Promise.all([
+          fetchLeaderboardProfiles(),
+          fetchClubsRaw(),
+          fetchCommunityMessagesRaw(),
+          fetchFriendshipsForUser(currentUserId),
+          fetchChatRoomsForUser(currentUserId),
+        ]);
 
       const nextClubs = clubsRes.data.map(mapClubRowToClub);
       if (!clubsRes.error) {
@@ -243,6 +281,63 @@ export default function App() {
               : mapped;
           });
         });
+      }
+
+      if (!friendshipsRes.error) {
+        const seenFriendIds = new Set<string>();
+        const resolvedFriends: FriendRecord[] = [];
+        for (const row of friendshipsRes.data) {
+          const otherId: string =
+            row.user_id === currentUserId ? row.friend_id : row.user_id;
+          if (!otherId || otherId === currentUserId || seenFriendIds.has(otherId)) {
+            continue;
+          }
+          seenFriendIds.add(otherId);
+          const acc = profilesById.get(otherId);
+          if (!acc) continue;
+          const p = acc.profile;
+          const winRate =
+            p.gamesPlayed > 0
+              ? Math.round((p.gamesWon / p.gamesPlayed) * 100)
+              : 0;
+          resolvedFriends.push({
+            id: acc.id,
+            username: p.username,
+            avatar: p.avatar,
+            countryCode: p.countryCode,
+            countryFlag: p.countryFlag,
+            countryName: p.countryName,
+            elo: p.elo,
+            equippedTag: p.equippedTag,
+            clubTag: p.clubId ? clubTagMap.get(p.clubId) || null : null,
+            usernameColor: p.usernameColor,
+            usernameFont: p.usernameFont,
+            winRate,
+            winStreak: p.currentStreak,
+            gamesPlayed: p.gamesPlayed,
+            addedAt: row.created_at || new Date().toISOString(),
+            friendshipId: row.id,
+            status: row.status === 'pending' ? 'pending' : 'accepted',
+          });
+        }
+        setActiveAccount((prev) =>
+          prev && prev.id === currentUserId
+            ? {
+                ...prev,
+                profile: {
+                  ...prev.profile,
+                  friends: resolvedFriends,
+                },
+              }
+            : prev
+        );
+      }
+
+      if (!roomsRes.error) {
+        setChatRooms(roomsRes.data);
+        if (!activeChatRoomIdRef.current && roomsRes.data.length > 0) {
+          setActiveChatRoomId(roomsRes.data[0].id);
+        }
       }
     },
     []
@@ -335,7 +430,7 @@ export default function App() {
     };
   }, [hydrateUserSession]);
 
-  // Live updates for Leaderboard, Community Messages, and Clubs
+  // Live updates for Leaderboard, Community Messages, Clubs, Friendships, and Chat
   useEffect(() => {
     if (!sessionUser) return;
     const channel = supabase
@@ -361,12 +456,85 @@ export default function App() {
           void refreshSharedData(sessionUser.id);
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'friendships' },
+        () => {
+          void refreshSharedData(sessionUser.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_rooms' },
+        () => {
+          void refreshSharedData(sessionUser.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_messages' },
+        async (payload) => {
+          const roomId =
+            (payload.new as { room_id?: string } | null)?.room_id ||
+            activeChatRoomIdRef.current;
+          if (roomId && roomId === activeChatRoomIdRef.current) {
+            const res = await fetchChatMessagesForRoom(roomId);
+            if (!res.error) {
+              setChatMessagesByRoom((prev) => ({
+                ...prev,
+                [roomId]: res.data,
+              }));
+            }
+          }
+        }
+      )
       .subscribe();
+
+    const presenceChannel = supabase.channel('werdull-presence', {
+      config: { presence: { key: sessionUser.id } },
+    });
+
+    presenceChannel
+      .on('presence', { event: 'sync' }, () => {
+        const state = presenceChannel.presenceState();
+        setOnlineUserIds(new Set(Object.keys(state)));
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await presenceChannel.track({
+            user_id: sessionUser.id,
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
 
     return () => {
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(presenceChannel);
     };
   }, [refreshSharedData, sessionUser]);
+
+  // Load messages whenever the user selects a chat room
+  useEffect(() => {
+    if (!sessionUser || !activeChatRoomId) return;
+    let cancelled = false;
+    setLoadingMessages(true);
+    void fetchChatMessagesForRoom(activeChatRoomId).then((res) => {
+      if (cancelled) return;
+      setLoadingMessages(false);
+      if (res.error) {
+        setSocialError(res.error);
+        return;
+      }
+      setChatMessagesByRoom((prev) => ({
+        ...prev,
+        [activeChatRoomId]: res.data,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatRoomId, sessionUser]);
 
   // Keep active in-progress board state in sessionStorage so refreshing mid-game never loses the board
   useEffect(() => {
@@ -482,7 +650,9 @@ export default function App() {
       void supabase.auth
         .updateUser({
           data: {
-            username: nextProfile.username,
+            username: normalizeUsername(nextProfile.username),
+            usernameColor: nextProfile.usernameColor || '#ffffff',
+            usernameFont: normalizeUsernameFontId(nextProfile.usernameFont),
             country: nextProfile.countryCode,
             clubId: nextProfile.clubId,
             placementMatchesPlayed: nextProfile.placementMatchesPlayed,
@@ -521,7 +691,7 @@ export default function App() {
       password: string;
       country: CountryOption;
     }): Promise<{ ok: boolean; error?: string }> => {
-      const cleanUsername = payload.username.trim();
+      const cleanUsername = normalizeUsername(payload.username);
       const check = checkUsernameAvailability(
         cleanUsername,
         leaderboardAccounts.map((a) => a.username)
@@ -545,6 +715,7 @@ export default function App() {
         options: {
           data: {
             username: cleanUsername,
+            usernameFont: 'default',
             country: payload.country.code,
             placementMatchesPlayed: 0,
           },
@@ -570,6 +741,7 @@ export default function App() {
             isCurrentUser: true,
             metadata: {
               username: cleanUsername,
+              usernameFont: 'default',
               country: payload.country.code,
               placementMatchesPlayed: 0,
             },
@@ -648,6 +820,11 @@ export default function App() {
     setShowNotifications(false);
     setSelectedPlayerModal(null);
     setAnalysisMatch(null);
+    setChatRooms([]);
+    setActiveChatRoomId(null);
+    setChatMessagesByRoom({});
+    setOnlineUserIds(new Set());
+    setSocialError(null);
     clearSessionBoard();
     setActiveAccount(null);
     setSessionUser(null);
@@ -1238,17 +1415,23 @@ export default function App() {
       countryFlag: string;
       countryName: string;
       usernameColor?: string;
+      usernameFont?: UsernameFontId;
       bio?: string;
     }) => {
+      const cleanUsername = normalizeUsername(updates.username);
       updateActiveAccount((acc) => {
         const nextProfile: PlayerProfile = {
           ...acc.profile,
           ...updates,
+          username: cleanUsername,
+          usernameFont: normalizeUsernameFontId(
+            updates.usernameFont ?? acc.profile.usernameFont
+          ),
         };
         void persistProfileAndMeta(acc.id, nextProfile);
         return {
           ...acc,
-          username: updates.username,
+          username: cleanUsername,
           profile: nextProfile,
         };
       });
@@ -1282,11 +1465,19 @@ export default function App() {
   );
 
   const handleUpdateAppearance = useCallback(
-    (updates: { avatar: string; bannerId: string; usernameColor?: string }) => {
+    (updates: {
+      avatar: string;
+      bannerId: string;
+      usernameColor?: string;
+      usernameFont?: UsernameFontId;
+    }) => {
       updateActiveAccount((acc) => {
         const nextProfile = {
           ...acc.profile,
           ...updates,
+          usernameFont: normalizeUsernameFontId(
+            updates.usernameFont ?? acc.profile.usernameFont
+          ),
         };
         void persistProfileAndMeta(acc.id, nextProfile);
         return {
@@ -1587,6 +1778,7 @@ export default function App() {
         authorUnrated: activeAccount.profile.placementMatchesPlayed < 3,
         authorTag: activeAccount.profile.equippedTag,
         authorUsernameColor: activeAccount.profile.usernameColor,
+        authorUsernameFont: activeAccount.profile.usernameFont,
         text,
         createdAt: 'Just now',
         likes: 0,
@@ -1680,6 +1872,27 @@ export default function App() {
 
   const handleToggleFriend = useCallback(
     (target: PlayerModalTarget) => {
+      const current = activeAccountRef.current;
+      const alreadyExists = Boolean(
+        current?.profile.friends.some(
+          (f) => f.username.toLowerCase() === target.username.toLowerCase()
+        )
+      );
+
+      if (current && target.id && target.id !== current.id) {
+        if (alreadyExists) {
+          void removeFriendshipInSupabase({
+            userId: current.id,
+            friendId: target.id,
+          });
+        } else {
+          void addFriendshipInSupabase({
+            userId: current.id,
+            friendId: target.id,
+          });
+        }
+      }
+
       updateActiveAccount((acc) => {
         const exists = acc.profile.friends.some(
           (f) => f.username.toLowerCase() === target.username.toLowerCase()
@@ -1707,6 +1920,7 @@ export default function App() {
           equippedTag: target.equippedTag,
           clubTag: target.clubTag,
           usernameColor: target.usernameColor,
+          usernameFont: target.usernameFont,
           winRate: target.winRate,
           winStreak: target.winStreak,
           gamesPlayed: target.gamesPlayed,
@@ -1731,6 +1945,269 @@ export default function App() {
     },
     [updateActiveAccount]
   );
+
+  const handleAddFriendByAccount = useCallback(
+    async (
+      target: StoredAccountData
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeAccountRef.current;
+      if (!current) return { ok: false, error: 'Log in to add friends.' };
+      if (target.id === current.id) {
+        return { ok: false, error: 'Cannot add yourself as a friend.' };
+      }
+
+      const { data, error } = await addFriendshipInSupabase({
+        userId: current.id,
+        friendId: target.id,
+      });
+      if (error) {
+        return { ok: false, error };
+      }
+
+      const p = target.profile;
+      const winRate =
+        p.gamesPlayed > 0 ? Math.round((p.gamesWon / p.gamesPlayed) * 100) : 0;
+      const clubTag = p.clubId
+        ? clubs.find((c) => c.id === p.clubId)?.tag || null
+        : null;
+
+      updateActiveAccount((acc) => {
+        if (acc.profile.friends.some((f) => f.id === target.id)) {
+          return acc;
+        }
+        const added: FriendRecord = {
+          id: target.id,
+          username: p.username,
+          avatar: p.avatar,
+          countryCode: p.countryCode,
+          countryFlag: p.countryFlag,
+          countryName: p.countryName,
+          elo: p.elo,
+          equippedTag: p.equippedTag,
+          clubTag,
+          usernameColor: p.usernameColor,
+          usernameFont: p.usernameFont,
+          winRate,
+          winStreak: p.currentStreak,
+          gamesPlayed: p.gamesPlayed,
+          addedAt: data?.created_at || new Date().toISOString(),
+          friendshipId: data?.id,
+          status: 'accepted',
+        };
+        return {
+          ...acc,
+          profile: {
+            ...acc.profile,
+            friends: [added, ...acc.profile.friends],
+          },
+          notifications: [
+            makeNotification(
+              'friend',
+              `Friend Added: ${p.username}`,
+              `${p.username} (${p.elo} Elo) was added to your Friends list.`
+            ),
+            ...acc.notifications,
+          ].slice(0, 40),
+        };
+      });
+
+      return { ok: true };
+    },
+    [clubs, updateActiveAccount]
+  );
+
+  const handleRemoveFriend = useCallback(
+    async (friendId: string) => {
+      const current = activeAccountRef.current;
+      if (!current) return;
+      const res = await removeFriendshipInSupabase({
+        userId: current.id,
+        friendId,
+      });
+      if (!res.ok && res.error) {
+        setSocialError(res.error);
+        return;
+      }
+      updateActiveAccount((acc) => ({
+        ...acc,
+        profile: {
+          ...acc.profile,
+          friends: acc.profile.friends.filter((f) => f.id !== friendId),
+        },
+      }));
+    },
+    [updateActiveAccount]
+  );
+
+  const handleStartDirectMessage = useCallback(
+    async (friend: {
+      id: string;
+      username: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeAccountRef.current;
+      if (!current) return { ok: false, error: 'Log in to send messages.' };
+
+      const existing = findDirectMessageRoom(chatRooms, current.id, friend.id);
+      if (existing) {
+        setActiveChatRoomId(existing.id);
+        return { ok: true };
+      }
+
+      const { data, error } = await createChatRoomInSupabase({
+        name: '',
+        isGroup: false,
+        memberIds: [current.id, friend.id],
+        createdBy: current.id,
+      });
+
+      if (error || !data) {
+        return { ok: false, error: error || 'Unable to start direct message.' };
+      }
+
+      setChatRooms((prev) => [data, ...prev.filter((r) => r.id !== data.id)]);
+      setActiveChatRoomId(data.id);
+      return { ok: true };
+    },
+    [chatRooms]
+  );
+
+  const handleCreateGroupChat = useCallback(
+    async (payload: {
+      name: string;
+      memberIds: string[];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeAccountRef.current;
+      if (!current) return { ok: false, error: 'Log in to create a group chat.' };
+
+      const { data, error } = await createChatRoomInSupabase({
+        name: payload.name,
+        isGroup: true,
+        memberIds: [current.id, ...payload.memberIds],
+        createdBy: current.id,
+      });
+
+      if (error || !data) {
+        return { ok: false, error: error || 'Unable to create group chat.' };
+      }
+
+      setChatRooms((prev) => [data, ...prev.filter((r) => r.id !== data.id)]);
+      setActiveChatRoomId(data.id);
+      return { ok: true };
+    },
+    []
+  );
+
+  const handleSendChatMessage = useCallback(
+    async (
+      roomId: string,
+      content: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeAccountRef.current;
+      if (!current) return { ok: false, error: 'Log in to message.' };
+      const now = Date.now();
+      setNowMs(now);
+      if (isUserBanned(current.moderation, now)) {
+        return {
+          ok: false,
+          error: 'Messaging blocked: active community ban in effect.',
+        };
+      }
+
+      const scan = scanContentForViolations(content);
+      if (scan.flagged) {
+        const { nextState, latestOffense } = applyModerationPenalty(
+          current.moderation,
+          scan,
+          content,
+          now
+        );
+        updateActiveAccount((acc) => ({
+          ...acc,
+          moderation: nextState,
+          notifications: [
+            makeNotification(
+              'moderation',
+              `Moderation Alert: ${latestOffense.actionTaken}`,
+              `Direct message blocked (${scan.category}).`
+            ),
+            ...acc.notifications,
+          ].slice(0, 40),
+        }));
+        return {
+          ok: false,
+          error: `Blocked (${scan.category}): ${latestOffense.actionTaken}.`,
+        };
+      }
+
+      const { data, error } = await sendChatMessageInSupabase({
+        roomId,
+        senderId: current.id,
+        senderUsername: current.profile.username,
+        content,
+      });
+
+      if (error || !data) {
+        return { ok: false, error: error || 'Unable to send message.' };
+      }
+
+      setChatMessagesByRoom((prev) => {
+        const existing = prev[roomId] || [];
+        if (existing.some((m) => m.id === data.id)) return prev;
+        return {
+          ...prev,
+          [roomId]: [...existing, data],
+        };
+      });
+
+      return { ok: true };
+    },
+    [updateActiveAccount]
+  );
+
+  const handleOpenDirectMessageFromTarget = useCallback(
+    async (target: PlayerModalTarget) => {
+      const res = await handleStartDirectMessage({
+        id: target.id,
+        username: target.username,
+      });
+      if (!res.ok && res.error) {
+        setSocialError(res.error);
+      }
+      setActiveTab('social');
+    },
+    [handleStartDirectMessage]
+  );
+
+  const handleSaveCustomChallenge = useCallback(
+    async (payload: {
+      code: string;
+      mode: 'standard' | 'custom';
+      wordLength: WordLength;
+      words: string[];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeAccountRef.current;
+      if (!current) {
+        return { ok: false, error: 'Log in to save custom challenges.' };
+      }
+      const { error } = await createCustomChallengeInSupabase({
+        code: payload.code,
+        creatorId: current.id,
+        creatorUsername: current.profile.username,
+        mode: payload.mode,
+        wordLength: payload.wordLength,
+        words: payload.words,
+      });
+      if (error) {
+        return { ok: false, error };
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  const handleLookupCustomChallenge = useCallback(async (code: string) => {
+    return fetchCustomChallengeByCode(code);
+  }, []);
 
   const handleMarkAllNotificationsRead = useCallback(() => {
     updateActiveAccount((acc) => ({
@@ -1813,6 +2290,7 @@ export default function App() {
         metadata: {
           authorName: activeAccount.profile.username,
           authorClubTag: userClub?.tag || null,
+          authorUsernameFont: activeAccount.profile.usernameFont || 'default',
           ...(attachedMatchPayload ? { attachedMatch: attachedMatchPayload } : {}),
           ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
           ...(payload.mediaType ? { mediaType: payload.mediaType } : {}),
@@ -1839,6 +2317,7 @@ export default function App() {
         authorTag: activeAccount.profile.equippedTag,
         authorClubTag: userClub?.tag || null,
         authorUsernameColor: activeAccount.profile.usernameColor,
+        authorUsernameFont: activeAccount.profile.usernameFont,
         caption: payload.caption,
         createdAt: 'Just now',
         likes: 0,
@@ -1921,6 +2400,7 @@ export default function App() {
                     authorTag: activeAccount.profile.equippedTag,
                     authorClubTag: userClub?.tag || null,
                     authorUsernameColor: activeAccount.profile.usernameColor,
+                    authorUsernameFont: activeAccount.profile.usernameFont,
                     text,
                     createdAt: 'Just now',
                   },
@@ -2065,7 +2545,7 @@ export default function App() {
         )}
       />
 
-      <main className="flex-1 min-w-0">
+      <main className="flex-1 min-w-0 pb-24 md:pb-0">
         <div key={activeTab} className="animate-tab-enter">
           {activeTab === 'home' && (
             <HomeDashboard
@@ -2103,6 +2583,8 @@ export default function App() {
                 setActiveTab('learn');
               }}
               onOpenFullAnalysis={(match) => setAnalysisMatch(match)}
+              onSaveCustomChallenge={handleSaveCustomChallenge}
+              onLookupChallengeCode={handleLookupCustomChallenge}
             />
           )}
 
@@ -2185,6 +2667,34 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'social' && (
+            <SocialHub
+              currentUserId={activeAccount.id}
+              profile={profile}
+              accounts={leaderboardAccounts}
+              clubs={clubs}
+              friends={profile.friends}
+              onlineUserIds={onlineUserIds}
+              chatRooms={chatRooms}
+              activeRoomId={activeChatRoomId}
+              roomMessages={
+                activeChatRoomId ? chatMessagesByRoom[activeChatRoomId] || [] : []
+              }
+              loadingMessages={loadingMessages}
+              moderation={activeAccount.moderation}
+              nowMs={nowMs}
+              socialError={socialError}
+              onClearSocialError={() => setSocialError(null)}
+              onSelectRoom={(roomId) => setActiveChatRoomId(roomId)}
+              onAddFriendByAccount={handleAddFriendByAccount}
+              onRemoveFriend={handleRemoveFriend}
+              onStartDirectMessage={handleStartDirectMessage}
+              onCreateGroupChat={handleCreateGroupChat}
+              onSendMessage={handleSendChatMessage}
+              onSelectPlayer={setSelectedPlayerModal}
+            />
+          )}
+
           {activeTab === 'profile' && (
             <ProfileView
               profile={profile}
@@ -2198,6 +2708,7 @@ export default function App() {
               onTogglePinAchievement={handleTogglePinnedAchievement}
               onAnalyzeMatch={(match) => setAnalysisMatch(match)}
               onSelectPlayer={setSelectedPlayerModal}
+              onOpenSocial={() => setActiveTab('social')}
               onUpdateSecurity={handleUpdateSecurity}
               onChangePassword={handleChangePassword}
             />
@@ -2240,6 +2751,7 @@ export default function App() {
             selectedPlayerModal.username.toLowerCase()
           )}
           onToggleFriend={handleToggleFriend}
+          onMessagePlayer={(t) => void handleOpenDirectMessageFromTarget(t)}
           onClose={() => setSelectedPlayerModal(null)}
         />
       )}

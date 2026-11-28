@@ -90,6 +90,7 @@ export const PROFILE_BANNERS = [
 export const INITIAL_PLAYER_PROFILE: PlayerProfile = {
   username: 'WerdullPlayer',
   usernameColor: '#ffffff',
+  usernameFont: 'default',
   avatar: DEFAULT_AVATAR,
   bannerId: 'obsidian-grid',
   countryCode: 'US',

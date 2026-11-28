@@ -25,6 +25,7 @@ import {
 import { StoredAccountData } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
 import { formatRemainingBan, isUserBanned } from '../utils/moderation';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
 import { ClubEmblemIcon, ClubTagBadge, PlayerTag } from './PlayerTag';
@@ -164,6 +165,7 @@ export function ClubsView({
           equippedTag: p.equippedTag,
           clubTag: selectedClub.tag,
           usernameColor: p.usernameColor,
+          usernameFont: p.usernameFont,
           winRate: wr,
           winStreak: p.currentStreak,
           gamesPlayed: p.gamesPlayed,
@@ -468,7 +470,10 @@ export function ClubsView({
                             <PlayerTag tagId={msg.authorTag} />
                             <span
                               className="font-semibold text-[var(--text-primary)]"
-                              style={{ color: msg.authorUsernameColor || undefined }}
+                              style={getUsernameStyle(
+                                msg.authorUsernameColor,
+                                msg.authorUsernameFont
+                              )}
                             >
                               {msg.authorName}
                             </span>
@@ -641,7 +646,10 @@ export function ClubsView({
                       <PlayerTag tagId={member.equippedTag} />
                       <span
                         className="text-sm font-semibold text-[var(--text-primary)] truncate"
-                        style={{ color: member.usernameColor || undefined }}
+                        style={getUsernameStyle(
+                          member.usernameColor,
+                          member.usernameFont
+                        )}
                       >
                         {member.username}
                       </span>

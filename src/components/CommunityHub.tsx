@@ -20,6 +20,7 @@ import {
 import { StoredAccountData } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
 import { formatRemainingBan, isUserBanned } from '../utils/moderation';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { getLeagueTier } from '../utils/wordleEngine';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
@@ -505,11 +506,10 @@ export function CommunityHub({
                         {post.authorName.toLowerCase() ===
                         profile.username.toLowerCase() ? (
                           <span
-                            style={
-                              post.authorUsernameColor || profile.usernameColor
-                                ? { color: post.authorUsernameColor || profile.usernameColor }
-                                : undefined
-                            }
+                            style={getUsernameStyle(
+                              post.authorUsernameColor || profile.usernameColor,
+                              post.authorUsernameFont || profile.usernameFont
+                            )}
                             className="truncate"
                           >
                             {post.authorName}
@@ -545,6 +545,7 @@ export function CommunityHub({
                                   equippedTag: mp.equippedTag,
                                   clubTag: post.authorClubTag,
                                   usernameColor: mp.usernameColor,
+                                  usernameFont: mp.usernameFont,
                                   winRate: wr,
                                   winStreak: mp.currentRankedStreak,
                                   gamesPlayed: mp.gamesPlayed,
@@ -565,17 +566,17 @@ export function CommunityHub({
                                   equippedTag: post.authorTag,
                                   clubTag: post.authorClubTag,
                                   usernameColor: post.authorUsernameColor,
+                                  usernameFont: post.authorUsernameFont,
                                   winRate: 0,
                                   winStreak: 0,
                                   gamesPlayed: 0,
                                 });
                               }
                             }}
-                            style={
-                              post.authorUsernameColor
-                                ? { color: post.authorUsernameColor }
-                                : undefined
-                            }
+                            style={getUsernameStyle(
+                              post.authorUsernameColor,
+                              post.authorUsernameFont
+                            )}
                             className="truncate hover:underline text-left"
                           >
                             {post.authorName}
@@ -766,11 +767,10 @@ export function CommunityHub({
                                 <ClubTagBadge tag={c.authorClubTag} />
                                 <PlayerTag tagId={c.authorTag} />
                                 <span
-                                  style={
-                                    c.authorUsernameColor
-                                      ? { color: c.authorUsernameColor }
-                                      : undefined
-                                  }
+                                  style={getUsernameStyle(
+                                    c.authorUsernameColor,
+                                    c.authorUsernameFont
+                                  )}
                                 >
                                   {c.authorName}
                                 </span>

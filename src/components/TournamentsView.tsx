@@ -20,6 +20,7 @@ import {
   isTournamentUnlocked,
   sortTournamentStandings,
 } from '../utils/tournaments';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { CountryFlag } from './CountryFlag';
 import { ClubTagBadge, PlayerTag } from './PlayerTag';
 
@@ -394,7 +395,7 @@ export function TournamentsView({
                           <PlayerTag tagId={p.equippedTag} />
                           <span
                             className="font-semibold text-[var(--text-primary)]"
-                            style={{ color: p.usernameColor || undefined }}
+                            style={getUsernameStyle(p.usernameColor, p.usernameFont)}
                           >
                             {p.username}
                           </span>

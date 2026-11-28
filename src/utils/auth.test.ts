@@ -4,48 +4,67 @@ import {
   checkUsernameAvailability,
   getReservedUsernames,
   hashLocalPassword,
+  normalizeUsername,
   validateUsernameFormat,
 } from './auth';
 
-test('validateUsernameFormat enforces 2-16 chars and alphanumeric/underscore rules', () => {
-  assert.equal(validateUsernameFormat('').valid, false);
-  assert.equal(validateUsernameFormat('a').valid, false);
-  assert.equal(validateUsernameFormat('way_too_long_username_17').valid, false);
-  assert.equal(validateUsernameFormat('bad name').valid, false);
-  assert.equal(validateUsernameFormat('bad!name').valid, false);
-
-  assert.equal(validateUsernameFormat('ab').valid, true);
-  assert.equal(validateUsernameFormat('Player_99').valid, true);
-  assert.equal(validateUsernameFormat('SixteenCharName1').valid, true);
+test('normalizeUsername trims leading/trailing spaces and collapses multiple spaces', () => {
+  assert.equal(normalizeUsername('  Grand   Master!  '), 'Grand Master!');
+  assert.equal(normalizeUsername('Single'), 'Single');
+  assert.equal(normalizeUsername('   '), '');
 });
 
-test('checkUsernameAvailability blocks bot and local account names case-insensitively', () => {
+test('validateUsernameFormat enforces 3-18 chars, space normalization, and allowed characters', () => {
+  assert.equal(validateUsernameFormat('').valid, false);
+  assert.equal(validateUsernameFormat('ab').valid, false);
+  assert.equal(validateUsernameFormat('  ab  ').valid, false);
+  assert.equal(validateUsernameFormat('way_too_long_name19').valid, false);
+  assert.equal(validateUsernameFormat('bad@name').valid, false);
+  assert.equal(validateUsernameFormat('User😎Name').valid, false);
+  assert.equal(validateUsernameFormat('bad$name').valid, false);
+
+  const valid3 = validateUsernameFormat('abc');
+  assert.equal(valid3.valid, true);
+  assert.equal(valid3.normalized, 'abc');
+
+  const validSpaced = validateUsernameFormat('  Pro   Player_1-2!?.  ');
+  assert.equal(validSpaced.valid, true);
+  assert.equal(validSpaced.normalized, 'Pro Player_1-2!?.');
+
+  assert.equal(validateUsernameFormat('EighteenCharName18').valid, true);
+});
+
+test('checkUsernameAvailability blocks bot and account names case-insensitively across normalized spacing', () => {
   const reserved = getReservedUsernames();
   assert.equal(reserved.has('rusty'), true);
   assert.equal(reserved.has('stockword_engine'), true);
+  assert.equal(reserved.has('professor reed'), true);
 
-  const botMatch = checkUsernameAvailability('Chloe', []);
+  const botMatch = checkUsernameAvailability('  Professor   Reed  ', []);
   assert.equal(botMatch.available, false);
   assert.equal(botMatch.error, 'Username is already taken');
 
-  const savedMatch = checkUsernameAvailability('tactics_one', ['Tactics_One']);
+  const savedMatch = checkUsernameAvailability('  john   doe!  ', ['John Doe!']);
   assert.equal(savedMatch.available, false);
   assert.equal(savedMatch.error, 'Username is already taken');
+  assert.equal(savedMatch.normalized, 'john doe!');
 
-  // Editing own username keeps same name valid
+  // Editing own username keeps same name valid even with spacing/case variations
   const selfEdit = checkUsernameAvailability(
-    'Tactics_One',
-    ['Tactics_One'],
-    'tactics_one'
+    '  John   Doe!  ',
+    ['John Doe!'],
+    'john doe!'
   );
   assert.equal(selfEdit.valid, true);
   assert.equal(selfEdit.available, true);
   assert.equal(selfEdit.error, null);
+  assert.equal(selfEdit.normalized, 'John Doe!');
 
-  const fresh = checkUsernameAvailability('FreshChallenger', ['Tactics_One']);
+  const fresh = checkUsernameAvailability('  Alex-V.9?  ', ['John Doe!']);
   assert.equal(fresh.valid, true);
   assert.equal(fresh.available, true);
   assert.equal(fresh.error, null);
+  assert.equal(fresh.normalized, 'Alex-V.9?');
 });
 
 test('hashLocalPassword produces deterministic non-plaintext token', () => {

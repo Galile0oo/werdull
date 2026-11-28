@@ -6,6 +6,8 @@ import {
   formatChallengeComparisonText,
   formatDurationClock,
   generateChallengeCode,
+  generateCustomChallengeCode,
+  validateCustomWordList,
 } from './challengeCodes';
 import { getAnswerPoolByLength } from '../data/words';
 
@@ -54,4 +56,32 @@ test('formatDurationClock and formatChallengeComparisonText format cleanly', () 
   assert.match(text, /1:05/);
   assert.match(text, /91%/);
   assert.match(text, /Alex: 5\/6/);
+});
+
+test('generateCustomChallengeCode and validateCustomWordList enforce 1-5 alphabetic words of exact length', () => {
+  const customCode = generateCustomChallengeCode(6, () => 0);
+  assert.match(customCode, /^WRD-C6-[A-Z0-9]{4}$/);
+
+  const valid = validateCustomWordList([' apple ', 'crane'], 5);
+  assert.equal(valid.valid, true);
+  assert.deepEqual(valid.words, ['APPLE', 'CRANE']);
+  assert.equal(valid.errors.length, 0);
+
+  const empty = validateCustomWordList(['', '   '], 5);
+  assert.equal(empty.valid, false);
+
+  const wrongLen = validateCustomWordList(['APPLE', 'CAT'], 5);
+  assert.equal(wrongLen.valid, false);
+  assert.match(wrongLen.errors[0], /exactly 5 letters/);
+
+  const nonAlpha = validateCustomWordList(['APPL3'], 5);
+  assert.equal(nonAlpha.valid, false);
+  assert.match(nonAlpha.errors[0], /letters A–Z only/);
+
+  const tooMany = validateCustomWordList(
+    ['APPLE', 'CRANE', 'SLATE', 'GHOST', 'BRAVE', 'LIGHT'],
+    5
+  );
+  assert.equal(tooMany.valid, false);
+  assert.match(tooMany.errors[0], /Maximum 5/);
 });

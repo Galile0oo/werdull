@@ -18,6 +18,7 @@ import {
   Lock,
   Mail,
   Medal,
+  MessageSquare,
   Pin,
   RotateCcw,
   ShieldAlert,
@@ -42,8 +43,12 @@ import {
   ModerationState,
   PlayerModalTarget,
   PlayerProfile,
+  UsernameFontId,
 } from '../types/game';
-import { checkUsernameAvailability } from '../utils/auth';
+import {
+  checkUsernameAvailability,
+  normalizeUsername,
+} from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
 import { computePlayerInsights } from '../utils/insights';
 import { formatRemainingBan, isUserBanned } from '../utils/moderation';
@@ -55,6 +60,11 @@ import {
   isValidEmailFormat,
   verifyTotpCode,
 } from '../utils/security';
+import {
+  getUsernameStyle,
+  normalizeUsernameFontId,
+  USERNAME_FONT_OPTIONS,
+} from '../utils/usernameFonts';
 import {
   ACHIEVEMENT_DEFINITIONS,
   getLeagueTier,
@@ -80,12 +90,14 @@ interface ProfileViewProps {
     countryFlag: string;
     countryName: string;
     usernameColor?: string;
+    usernameFont?: UsernameFontId;
     bio?: string;
   }) => void;
   onEquipTag: (tag: AchievementId | null) => void;
   onTogglePinAchievement?: (id: AchievementId) => void;
   onAnalyzeMatch: (match: MatchRecord) => void;
   onSelectPlayer?: (target: PlayerModalTarget) => void;
+  onOpenSocial?: () => void;
   onUpdateSecurity: (updates: {
     email?: string;
     emailVerified?: boolean;
@@ -111,6 +123,7 @@ export function ProfileView({
   onTogglePinAchievement,
   onAnalyzeMatch,
   onSelectPlayer,
+  onOpenSocial,
   onUpdateSecurity,
   onChangePassword,
 }: ProfileViewProps) {
@@ -123,6 +136,9 @@ export function ProfileView({
   const [draftBanner, setDraftBanner] = useState(profile.bannerId || 'obsidian-grid');
   const [draftCountry, setDraftCountry] = useState(profile.countryCode);
   const [draftColor, setDraftColor] = useState(profile.usernameColor || '');
+  const [draftFont, setDraftFont] = useState<UsernameFontId>(
+    normalizeUsernameFontId(profile.usernameFont)
+  );
   const [draftBio, setDraftBio] = useState(profile.bio || '');
 
   // Security states
@@ -285,8 +301,10 @@ export function ProfileView({
 
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
+    const normalizedName = normalizeUsername(draftName);
+    setDraftName(normalizedName);
     const check = checkUsernameAvailability(
-      draftName,
+      normalizedName,
       existingAccountNames,
       profile.username
     );
@@ -296,13 +314,14 @@ export function ProfileView({
     }
     setDraftError(null);
     onUpdateProfile({
-      username: draftName.trim(),
+      username: normalizedName,
       avatar: draftAvatar,
       bannerId: draftBanner,
       countryCode: draftCountryObj.code,
       countryFlag: draftCountryObj.flag,
       countryName: draftCountryObj.name,
       usernameColor: draftColor || undefined,
+      usernameFont: draftFont,
       bio: draftBio.trim().slice(0, 160),
     });
     setEditing(false);
@@ -1313,11 +1332,10 @@ export function ProfileView({
                   <ClubTagBadge tag={userClub?.tag} />
                   <PlayerTag tagId={profile.equippedTag} />
                   <h1
-                    style={
-                      profile.usernameColor
-                        ? { color: profile.usernameColor }
-                        : undefined
-                    }
+                    style={getUsernameStyle(
+                      profile.usernameColor,
+                      profile.usernameFont
+                    )}
                     className="font-display font-bold text-2xl text-white tracking-tight"
                   >
                     {profile.username}
@@ -1377,6 +1395,7 @@ export function ProfileView({
                 setDraftBanner(profile.bannerId || 'obsidian-grid');
                 setDraftCountry(profile.countryCode);
                 setDraftColor(profile.usernameColor || '');
+                setDraftFont(normalizeUsernameFontId(profile.usernameFont));
                 setDraftBio(profile.bio || '');
                 setEditing((v) => !v);
               }}
@@ -1421,10 +1440,10 @@ export function ProfileView({
                       <ClubTagBadge tag={userClub?.tag} />
                       <PlayerTag tagId={profile.equippedTag} />
                       <span
-                        style={draftColor ? { color: draftColor } : undefined}
+                        style={getUsernameStyle(draftColor, draftFont)}
                         className="font-display font-bold text-lg text-white truncate"
                       >
-                        {draftName.trim() || profile.username}
+                        {normalizeUsername(draftName) || profile.username}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-300 mt-0.5">
@@ -1464,16 +1483,21 @@ export function ProfileView({
                   htmlFor="edit-username"
                   className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5"
                 >
-                  Username (2–16 chars, letters/numbers/_)
+                  Username (3–18 chars; letters, numbers, spaces, _ - ! ? .)
                 </label>
                 <input
                   id="edit-username"
                   type="text"
-                  maxLength={24}
+                  maxLength={32}
                   value={draftName}
                   onChange={(e) => {
                     setDraftName(e.target.value);
                     if (draftError) setDraftError(null);
+                  }}
+                  onBlur={() => {
+                    if (draftName.trim()) {
+                      setDraftName((v) => normalizeUsername(v));
+                    }
                   }}
                   className="w-full px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
                 />
@@ -1489,8 +1513,8 @@ export function ProfileView({
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        {draftName.trim().toLowerCase() ===
-                        profile.username.toLowerCase()
+                        {normalizeUsername(draftName).toLowerCase() ===
+                        normalizeUsername(profile.username).toLowerCase()
                           ? 'Current username'
                           : 'Username is available'}
                       </span>
@@ -1600,6 +1624,43 @@ export function ProfileView({
                           : 'border-black/40 hover:scale-105'
                       }`}
                     />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
+                Username Font ({USERNAME_FONT_OPTIONS.length} Curated Styles)
+              </div>
+              <div
+                data-testid="profile-username-font-selector"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+              >
+                {USERNAME_FONT_OPTIONS.map((font) => {
+                  const selected = draftFont === font.id;
+                  return (
+                    <button
+                      key={font.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setDraftFont(font.id)}
+                      className={`p-2 rounded-lg border text-left transition-colors ${
+                        selected
+                          ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]'
+                      }`}
+                    >
+                      <div
+                        className="text-xs font-bold text-[var(--text-primary)] truncate"
+                        style={getUsernameStyle(draftColor || '#F3F2EE', font.id)}
+                      >
+                        {normalizeUsername(draftName) || profile.username}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)] truncate mt-0.5">
+                        {font.name}
+                      </div>
+                    </button>
                   );
                 })}
               </div>
@@ -2227,9 +2288,22 @@ export function ProfileView({
               Friends ({profile.friends.length})
             </h2>
           </div>
-          <span className="text-xs text-[var(--text-secondary)]">
-            Click any player in Leaderboard or Community to add friends &amp; view head-to-head stats
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[var(--text-secondary)]">
+              Search friends or open 1-on-1 &amp; group chats
+            </span>
+            {onOpenSocial && (
+              <button
+                type="button"
+                data-testid="profile-open-social-btn"
+                onClick={onOpenSocial}
+                className="px-3 py-1.5 rounded-lg bg-[var(--bg-sidebar)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                <span>Find Friends / Messages</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {profile.friends.length === 0 ? (
@@ -2257,6 +2331,7 @@ export function ProfileView({
                       equippedTag: friend.equippedTag,
                       clubTag: friend.clubTag,
                       usernameColor: friend.usernameColor,
+                      usernameFont: friend.usernameFont,
                       winRate: friend.winRate,
                       winStreak: friend.winStreak,
                       gamesPlayed: friend.gamesPlayed,
@@ -2284,11 +2359,10 @@ export function ProfileView({
                         <ClubTagBadge tag={friend.clubTag} />
                         <PlayerTag tagId={friend.equippedTag} />
                         <span
-                          style={
-                            friend.usernameColor
-                              ? { color: friend.usernameColor }
-                              : undefined
-                          }
+                          style={getUsernameStyle(
+                            friend.usernameColor,
+                            friend.usernameFont
+                          )}
                           className="truncate"
                         >
                           {friend.username}

@@ -115,3 +115,55 @@ export function formatChallengeComparisonText(params: {
 
   return lines.join('\n');
 }
+
+const CHALLENGE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateCustomChallengeCode(
+  wordLength: WordLength,
+  randomFn: () => number = Math.random
+): string {
+  let suffix = '';
+  for (let i = 0; i < 4; i += 1) {
+    const idx = Math.floor(randomFn() * CHALLENGE_CODE_ALPHABET.length) %
+      CHALLENGE_CODE_ALPHABET.length;
+    suffix += CHALLENGE_CODE_ALPHABET[idx];
+  }
+  return `WRD-C${wordLength}-${suffix}`;
+}
+
+export function validateCustomWordList(
+  rawWords: string[],
+  wordLength: WordLength
+): { valid: boolean; words: string[]; errors: string[] } {
+  const cleaned = rawWords.map((w) => w.trim().toUpperCase());
+  const nonEmpty = cleaned.filter((w) => w.length > 0);
+  const errors: string[] = [];
+
+  if (nonEmpty.length === 0) {
+    return {
+      valid: false,
+      words: [],
+      errors: [`Enter 1 to 5 secret ${wordLength}-letter words.`],
+    };
+  }
+  if (nonEmpty.length > 5) {
+    errors.push('Maximum 5 custom words allowed per challenge.');
+  }
+
+  nonEmpty.forEach((word, idx) => {
+    if (!/^[A-Z]+$/.test(word)) {
+      errors.push(`Word ${idx + 1} ("${word}") must contain letters A–Z only.`);
+    } else if (word.length !== wordLength) {
+      errors.push(
+        `Word ${idx + 1} ("${word}") must be exactly ${wordLength} letters (currently ${word.length}).`
+      );
+    }
+  });
+
+  return {
+    valid: errors.length === 0 && nonEmpty.length >= 1 && nonEmpty.length <= 5,
+    words: nonEmpty,
+    errors,
+  };
+}
+

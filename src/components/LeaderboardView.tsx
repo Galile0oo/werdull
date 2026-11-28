@@ -9,6 +9,7 @@ import {
 } from '../types/game';
 import { StoredAccountData } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { getLeagueTier } from '../utils/wordleEngine';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
@@ -71,6 +72,7 @@ export function LeaderboardView({
         equippedTag: p.equippedTag,
         clubTag: p.clubId ? clubMap.get(p.clubId) || null : null,
         usernameColor: p.usernameColor,
+        usernameFont: p.usernameFont,
         winRate: wr,
         winStreak: p.currentRankedStreak,
         gamesPlayed: p.gamesPlayed,
@@ -100,6 +102,7 @@ export function LeaderboardView({
         equippedTag: profile.equippedTag,
         clubTag: userClub?.tag || null,
         usernameColor: profile.usernameColor,
+        usernameFont: profile.usernameFont,
         winRate: wr,
         winStreak: profile.currentRankedStreak,
         gamesPlayed: profile.gamesPlayed,
@@ -329,19 +332,25 @@ export function LeaderboardView({
                                 e.stopPropagation();
                                 if (!entry.isCurrentUser) onSelectPlayer(entry);
                               }}
-                              style={
-                                entry.usernameColor
-                                  ? { color: entry.usernameColor }
-                                  : undefined
-                              }
                               className={`text-left truncate ${
                                 entry.isCurrentUser
                                   ? 'text-[var(--text-primary)] cursor-default'
                                   : 'text-[var(--text-primary)] hover:underline'
                               }`}
                             >
-                              {entry.username}
-                              {entry.isCurrentUser && ' (You)'}
+                              <span
+                                style={getUsernameStyle(
+                                  entry.usernameColor,
+                                  entry.usernameFont
+                                )}
+                              >
+                                {entry.username}
+                              </span>
+                              {entry.isCurrentUser && (
+                                <span className="ml-1 text-xs font-sans font-normal text-[var(--text-muted)]">
+                                  (You)
+                                </span>
+                              )}
                             </button>
                             {isFriend && (
                               <UserCheck

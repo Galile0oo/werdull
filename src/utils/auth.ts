@@ -28,9 +28,14 @@ export interface AuthValidationResult {
   valid: boolean;
   available: boolean;
   error: string | null;
+  normalized: string;
 }
 
-const USERNAME_REGEX = /^[A-Za-z0-9_]{2,16}$/;
+const USERNAME_CHARS_REGEX = /^[A-Za-z0-9 _\-!?.]+$/;
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().replace(/ +/g, ' ');
+}
 
 export function hashLocalPassword(password: string): string {
   // Deterministic lightweight client-side hash for local multi-account switching
@@ -45,30 +50,46 @@ export function hashLocalPassword(password: string): string {
 export function validateUsernameFormat(raw: string): {
   valid: boolean;
   error: string | null;
+  normalized: string;
 } {
-  if (!raw) {
-    return { valid: false, error: 'Username is required (2–16 characters).' };
-  }
-  if (raw.length < 2) {
-    return { valid: false, error: 'Username must be at least 2 characters.' };
-  }
-  if (raw.length > 16) {
-    return { valid: false, error: 'Username cannot exceed 16 characters.' };
-  }
-  if (!USERNAME_REGEX.test(raw)) {
+  const normalized = normalizeUsername(raw);
+  if (!normalized) {
     return {
       valid: false,
-      error: 'Only letters, numbers, and underscores (_) are allowed.',
+      error: 'Username is required (3–18 characters).',
+      normalized,
     };
   }
-  return { valid: true, error: null };
+  if (!USERNAME_CHARS_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      error:
+        'Only letters, numbers, single spaces, underscores (_), hyphens (-), exclamation marks (!), question marks (?), and periods (.) are allowed.',
+      normalized,
+    };
+  }
+  if (normalized.length < 3) {
+    return {
+      valid: false,
+      error: 'Username must be at least 3 characters.',
+      normalized,
+    };
+  }
+  if (normalized.length > 18) {
+    return {
+      valid: false,
+      error: 'Username cannot exceed 18 characters.',
+      normalized,
+    };
+  }
+  return { valid: true, error: null, normalized };
 }
 
 export function getReservedUsernames(): Set<string> {
   const reserved = new Set<string>();
 
   for (const bot of WORD_BOTS) {
-    reserved.add(bot.name.toLowerCase());
+    reserved.add(normalizeUsername(bot.name).toLowerCase());
     reserved.add(bot.name.replace(/\s+/g, '').toLowerCase());
     reserved.add(bot.name.replace(/\s+/g, '_').toLowerCase());
   }
@@ -81,28 +102,27 @@ export function checkUsernameAvailability(
   existingAccountNames: string[],
   currentUsername?: string
 ): AuthValidationResult {
-  const trimmed = rawUsername.trim();
-  if (rawUsername !== trimmed) {
-    return {
-      valid: false,
-      available: false,
-      error: 'Only letters, numbers, and underscores (_) are allowed.',
-    };
-  }
-
-  const formatCheck = validateUsernameFormat(trimmed);
+  const formatCheck = validateUsernameFormat(rawUsername);
   if (!formatCheck.valid) {
     return {
       valid: false,
       available: false,
       error: formatCheck.error,
+      normalized: formatCheck.normalized,
     };
   }
 
-  const lower = trimmed.toLowerCase();
-  const currentLower = currentUsername?.trim().toLowerCase();
+  const lower = formatCheck.normalized.toLowerCase();
+  const currentLower = currentUsername
+    ? normalizeUsername(currentUsername).toLowerCase()
+    : '';
   if (currentLower && lower === currentLower) {
-    return { valid: true, available: true, error: null };
+    return {
+      valid: true,
+      available: true,
+      error: null,
+      normalized: formatCheck.normalized,
+    };
   }
 
   const reserved = getReservedUsernames();
@@ -111,21 +131,28 @@ export function checkUsernameAvailability(
       valid: true,
       available: false,
       error: 'Username is already taken',
+      normalized: formatCheck.normalized,
     };
   }
 
   const takenInAccounts = existingAccountNames.some(
-    (name) => name.trim().toLowerCase() === lower
+    (name) => normalizeUsername(name).toLowerCase() === lower
   );
   if (takenInAccounts) {
     return {
       valid: true,
       available: false,
       error: 'Username is already taken',
+      normalized: formatCheck.normalized,
     };
   }
 
-  return { valid: true, available: true, error: null };
+  return {
+    valid: true,
+    available: true,
+    error: null,
+    normalized: formatCheck.normalized,
+  };
 }
 
 export function getTodayDateKey(date: Date = new Date()): string {

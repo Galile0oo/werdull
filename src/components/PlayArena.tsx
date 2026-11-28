@@ -17,11 +17,13 @@ import {
   Lightbulb,
   Lock,
   Play,
+  Plus,
   RotateCcw,
   Share2,
   ShieldAlert,
   Sparkles,
   Swords,
+  Trash2,
   TrendingDown,
   TrendingUp,
   Unlock,
@@ -34,6 +36,8 @@ import {
 import { getAnswerPoolByLength } from '../data/words';
 import {
   ActiveGameSession,
+  Club,
+  CustomChallengeRecord,
   GameMode,
   LengthPreference,
   MatchRecord,
@@ -43,14 +47,16 @@ import {
   TileStatus,
   WordEntry,
   WordLength,
-  Club,
 } from '../types/game';
 import { getTodayDateKey } from '../utils/auth';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import {
   decodeChallengeCode,
   formatChallengeComparisonText,
   formatDurationClock,
   generateChallengeCode,
+  generateCustomChallengeCode,
+  validateCustomWordList,
 } from '../utils/challengeCodes';
 import { evaluateMatchAccuracy } from '../utils/coachEngine';
 import { MAX_CASUAL_HINTS, generateProgressiveHint } from '../utils/hints';
@@ -155,6 +161,16 @@ interface PlayArenaProps {
   onShareMatchToCommunity: (match: MatchRecord) => void;
   onAnalyzeMatchInLearn: (matchId: string) => void;
   onOpenFullAnalysis: (match: MatchRecord) => void;
+  onSaveCustomChallenge?: (payload: {
+    code: string;
+    mode: 'standard' | 'custom';
+    wordLength: WordLength;
+    words: string[];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onLookupChallengeCode?: (code: string) => Promise<{
+    data: CustomChallengeRecord | null;
+    error: string | null;
+  }>;
 }
 
 const STANDARD_KEYBOARD_ROWS = [
@@ -203,6 +219,9 @@ export function buildNewActiveGameSession(params: {
   tournamentTitle?: string;
   overrideWord?: WordEntry;
   challengeCode?: string;
+  challengeMode?: 'standard' | 'custom';
+  challengeCreator?: string;
+  challengeWords?: string[];
 }): ActiveGameSession {
   const {
     format,
@@ -215,6 +234,9 @@ export function buildNewActiveGameSession(params: {
     tournamentTitle,
     overrideWord,
     challengeCode,
+    challengeMode,
+    challengeCreator,
+    challengeWords,
   } = params;
 
   const isDaily = format === 'daily';
@@ -231,8 +253,35 @@ export function buildNewActiveGameSession(params: {
     ? 'random'
     : lengthPref;
 
+  const cleanedChallengeWords =
+    challengeWords && challengeWords.length > 0
+      ? challengeWords.map((w) => w.trim().toUpperCase()).filter(Boolean)
+      : undefined;
+
+  const firstChallengeLen: WordLength =
+    cleanedChallengeWords &&
+    (cleanedChallengeWords[0].length === 6 ||
+      cleanedChallengeWords[0].length === 7)
+      ? cleanedChallengeWords[0].length
+      : lengthPref === 6 || lengthPref === 7
+      ? lengthPref
+      : 5;
+
+  const firstChallengeWordEntry: WordEntry | undefined = cleanedChallengeWords
+    ? getAnswerPoolByLength(firstChallengeLen).find(
+        (w) => w.word === cleanedChallengeWords[0]
+      ) || {
+        word: cleanedChallengeWords[0],
+        tier: 'medium',
+        rating: 1300,
+        hint: 'Custom Friend Challenge word',
+      }
+    : undefined;
+
   const entry = overrideWord
     ? overrideWord
+    : firstChallengeWordEntry
+    ? firstChallengeWordEntry
     : isDaily
     ? getDailyChallengeWord(getTodayDateKey())
     : selectWordForPlayer({
@@ -243,8 +292,12 @@ export function buildNewActiveGameSession(params: {
         recentWords,
       });
 
-  const salt = createSessionSalt();
-  const token = encodeSecretWord(entry.word, salt);
+  const challengeTokens = cleanedChallengeWords
+    ? cleanedChallengeWords.map((w) => encodeSecretWord(w, createSessionSalt()))
+    : undefined;
+  const token = challengeTokens
+    ? challengeTokens[0]
+    : encodeSecretWord(entry.word, createSessionSalt());
   const len: WordLength =
     entry.word.length === 6 || entry.word.length === 7 ? entry.word.length : 5;
   const maxGuesses = getMaxGuessesForLength(len);
@@ -264,6 +317,12 @@ export function buildNewActiveGameSession(params: {
       : effectiveLengthPref,
     hardMode: isBlitz ? false : hardMode,
     challengeCode: isChallenge ? challengeCode : undefined,
+    challengeMode: isChallenge ? challengeMode || 'standard' : undefined,
+    challengeCreator: isChallenge ? challengeCreator : undefined,
+    challengeTokens: isChallenge ? challengeTokens : undefined,
+    challengeRoundIndex: isChallenge && challengeTokens ? 0 : undefined,
+    challengeTotalRounds: isChallenge && challengeTokens ? challengeTokens.length : undefined,
+    challengeRoundResults: isChallenge && challengeTokens ? [] : undefined,
     targetToken: token,
     targetTier: entry.tier,
     targetRating: entry.rating,
@@ -307,6 +366,8 @@ export function PlayArena({
   onShareMatchToCommunity,
   onAnalyzeMatchInLearn,
   onOpenFullAnalysis,
+  onSaveCustomChallenge,
+  onLookupChallengeCode,
 }: PlayArenaProps) {
   // Clean 4-Mode Card Setup state (shown when activeGame === null)
   const [selectedMode, setSelectedMode] = useState<'ranked' | 'blitz' | 'casual' | 'daily'>('ranked');
@@ -320,14 +381,32 @@ export function PlayArena({
   const [setupHardMode, setSetupHardMode] = useState<boolean>(profile.hardModeDefault);
   const [showBotLobby, setShowBotLobby] = useState<boolean>(false);
 
-  // Tucked-in Friend Challenge seed setup & post-game comparison state
+  // Friend Challenge Seed Setup (Standard vs Custom Word List) & Lookup state
   const [showSeedCreator, setShowSeedCreator] = useState(false);
+  const [challengeSetupMode, setChallengeSetupMode] = useState<'standard' | 'custom'>('standard');
   const [challengeLength, setChallengeLength] = useState<WordLength>(5);
   const [generatedChallenge, setGeneratedChallenge] = useState(() =>
     generateChallengeCode(5)
   );
+  const [customWordsDraft, setCustomWordsDraft] = useState<string[]>(['']);
+  const [customSaveBusy, setCustomSaveBusy] = useState(false);
+  const [customSaveError, setCustomSaveError] = useState<string | null>(null);
+  const [generatedCustomMeta, setGeneratedCustomMeta] = useState<{
+    code: string;
+    wordLength: WordLength;
+    wordCount: number;
+    words: string[];
+  } | null>(null);
   const [copiedChallengeCode, setCopiedChallengeCode] = useState(false);
+
   const [friendCodeInput, setFriendCodeInput] = useState('');
+  const [remoteChallengeLookup, setRemoteChallengeLookup] = useState<{
+    code: string;
+    loading: boolean;
+    data: CustomChallengeRecord | null;
+    error: string | null;
+  }>({ code: '', loading: false, data: null, error: null });
+
   const [friendCompName, setFriendCompName] = useState('');
   const [friendCompGuesses, setFriendCompGuesses] = useState('');
   const [friendCompTime, setFriendCompTime] = useState('');
@@ -355,6 +434,42 @@ export function PlayArena({
     return decodeChallengeCode(friendCodeInput);
   }, [friendCodeInput]);
 
+  // Async lookup for custom / remote challenge codes (e.g., WRD-C5-XXXX)
+  useEffect(() => {
+    const trimmed = friendCodeInput.trim().toUpperCase();
+    if (!trimmed || (decodedFriendChallenge && decodedFriendChallenge.valid)) {
+      setRemoteChallengeLookup({ code: '', loading: false, data: null, error: null });
+      return;
+    }
+    if (!onLookupChallengeCode || !/^WRD-C?[567]-[A-Z0-9]{3,8}$/.test(trimmed)) {
+      setRemoteChallengeLookup({ code: trimmed, loading: false, data: null, error: null });
+      return;
+    }
+
+    let cancelled = false;
+    setRemoteChallengeLookup({ code: trimmed, loading: true, data: null, error: null });
+    const timer = window.setTimeout(async () => {
+      const res = await onLookupChallengeCode(trimmed);
+      if (cancelled) return;
+      setRemoteChallengeLookup({
+        code: trimmed,
+        loading: false,
+        data: res.data,
+        error: res.error,
+      });
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [decodedFriendChallenge, friendCodeInput, onLookupChallengeCode]);
+
+  const customWordsValidation = useMemo(
+    () => validateCustomWordList(customWordsDraft, challengeLength),
+    [challengeLength, customWordsDraft]
+  );
+
   const launchNewSession = useCallback(
     (opts: {
       format: ActiveGameSession['format'];
@@ -365,6 +480,9 @@ export function PlayArena({
       tournamentTitle?: string;
       overrideWord?: WordEntry;
       challengeCode?: string;
+      challengeMode?: 'standard' | 'custom';
+      challengeCreator?: string;
+      challengeWords?: string[];
     }) => {
       const next = buildNewActiveGameSession({
         ...opts,
@@ -446,10 +564,21 @@ export function PlayArena({
     profile.hardModeDefault,
   ]);
 
+  const challengeTotalRounds = activeGame?.challengeTotalRounds || 1;
+  const challengeRoundIndex = activeGame?.challengeRoundIndex || 0;
+  const challengeRoundResults = activeGame?.challengeRoundResults || [];
+  const isRoundCompletePendingNext = Boolean(
+    activeGame &&
+      activeGame.format === 'challenge' &&
+      !activeGame.completedMatch &&
+      challengeRoundResults.length === challengeRoundIndex + 1 &&
+      challengeRoundIndex + 1 < challengeTotalRounds
+  );
+
   const isGameOver = activeGame
     ? activeGame.format === 'blitz'
       ? activeGame.blitzSummary !== null
-      : activeGame.completedMatch !== null
+      : activeGame.completedMatch !== null || isRoundCompletePendingNext
     : false;
   const isUnrated = profile.placementMatchesPlayed < 3;
   const league = getLeagueTier(profile.elo, isUnrated);
@@ -612,12 +741,13 @@ export function PlayArena({
     if (!activeGame || isGameOver) return;
     const len = activeGame.wordLength;
     const guess = activeGame.currentGuess;
+    const secret = decodeSecretWord(activeGame.targetToken);
 
     if (guess.length < len) {
       triggerRowError('Not enough letters');
       return;
     }
-    if (!isValidGuessWord(guess, len)) {
+    if (guess !== secret && !isValidGuessWord(guess, len)) {
       triggerRowError('Not in word list');
       return;
     }
@@ -633,7 +763,6 @@ export function PlayArena({
       }
     }
 
-    const secret = decodeSecretWord(activeGame.targetToken);
     const nextEval = evaluateGuess(guess, secret);
     const nextGuesses = [...activeGame.guesses, guess];
     const nextEvaluations = [...activeGame.evaluations, nextEval];
@@ -675,6 +804,37 @@ export function PlayArena({
     }
 
     if (won || lost) {
+      const isMultiRoundChallenge =
+        activeGame.format === 'challenge' &&
+        (activeGame.challengeTotalRounds || 1) > 1;
+      const roundIdx = activeGame.challengeRoundIndex || 0;
+      const totalRounds = activeGame.challengeTotalRounds || 1;
+      const nextRoundResults = isMultiRoundChallenge
+        ? [
+            ...(activeGame.challengeRoundResults || []),
+            {
+              word: secret,
+              won,
+              resigned: false,
+              guessesUsed: nextGuesses.length,
+              guesses: nextGuesses,
+              evaluations: nextEvaluations,
+              durationMs: Date.now() - activeGame.startedAtMs,
+            },
+          ]
+        : activeGame.challengeRoundResults;
+
+      if (isMultiRoundChallenge && roundIdx + 1 < totalRounds) {
+        onUpdateActiveGame({
+          ...activeGame,
+          guesses: nextGuesses,
+          evaluations: nextEvaluations,
+          currentGuess: '',
+          challengeRoundResults: nextRoundResults,
+        });
+        return;
+      }
+
       const record = onCompleteMatch({
         mode: activeGame.rated ? 'ranked' : 'normal',
         wordEntry: {
@@ -703,6 +863,7 @@ export function PlayArena({
         guesses: nextGuesses,
         evaluations: nextEvaluations,
         currentGuess: '',
+        challengeRoundResults: nextRoundResults,
         completedMatch: record,
       });
     } else {
@@ -746,6 +907,35 @@ export function PlayArena({
       return;
     }
 
+    const isMultiRoundChallenge =
+      activeGame.format === 'challenge' &&
+      (activeGame.challengeTotalRounds || 1) > 1;
+    const roundIdx = activeGame.challengeRoundIndex || 0;
+    const totalRounds = activeGame.challengeTotalRounds || 1;
+    const nextRoundResults = isMultiRoundChallenge
+      ? [
+          ...(activeGame.challengeRoundResults || []),
+          {
+            word: secret,
+            won: false,
+            resigned: true,
+            guessesUsed: activeGame.guesses.length,
+            guesses: activeGame.guesses,
+            evaluations: activeGame.evaluations,
+            durationMs: Date.now() - activeGame.startedAtMs,
+          },
+        ]
+      : activeGame.challengeRoundResults;
+
+    if (isMultiRoundChallenge && roundIdx + 1 < totalRounds) {
+      onUpdateActiveGame({
+        ...activeGame,
+        currentGuess: '',
+        challengeRoundResults: nextRoundResults,
+      });
+      return;
+    }
+
     const record = onCompleteMatch({
       mode: activeGame.rated ? 'ranked' : 'normal',
       wordEntry: {
@@ -772,6 +962,7 @@ export function PlayArena({
     onUpdateActiveGame({
       ...activeGame,
       currentGuess: '',
+      challengeRoundResults: nextRoundResults,
       completedMatch: record,
     });
   }, [
@@ -782,6 +973,28 @@ export function PlayArena({
     onUpdateActiveGame,
     profile.soundEnabled,
   ]);
+
+  const handleAdvanceChallengeRound = useCallback(() => {
+    if (!activeGame || !activeGame.challengeTokens) return;
+    const nextIdx = (activeGame.challengeRoundIndex ?? 0) + 1;
+    const nextToken = activeGame.challengeTokens[nextIdx];
+    if (!nextToken) return;
+    setStatusMessage(null);
+    setShowGiveUpConfirm(false);
+    setMarkedAbsentKeys(new Set());
+    onUpdateActiveGame({
+      ...activeGame,
+      challengeRoundIndex: nextIdx,
+      targetToken: nextToken,
+      targetTier: 'medium',
+      targetRating: 1300,
+      targetHint: 'Custom Friend Challenge word',
+      guesses: [],
+      evaluations: [],
+      currentGuess: '',
+      startedAtMs: Date.now(),
+    });
+  }, [activeGame, onUpdateActiveGame]);
 
   const canUseHints = Boolean(
     activeGame &&
@@ -1012,23 +1225,78 @@ export function PlayArena({
       });
     };
 
-    const handleJoinFriendCode = () => {
-      if (!decodedFriendChallenge?.valid || !decodedFriendChallenge.wordEntry || !decodedFriendChallenge.code) {
+    const remoteMatch = remoteChallengeLookup.data;
+    const canJoinChallenge = Boolean(
+      (decodedFriendChallenge?.valid && decodedFriendChallenge.wordEntry) ||
+        (remoteMatch && remoteMatch.words.length > 0)
+    );
+
+    const handleJoinFriendCode = async () => {
+      if (decodedFriendChallenge?.valid && decodedFriendChallenge.wordEntry && decodedFriendChallenge.code) {
+        const chosenEntry = decodedFriendChallenge.wordEntry;
+        const chosenLen: WordLength =
+          chosenEntry.word.length === 6 || chosenEntry.word.length === 7
+            ? chosenEntry.word.length
+            : 5;
+        launchNewSession({
+          format: 'challenge',
+          rated: false,
+          lengthPref: chosenLen,
+          hardMode: setupHardMode,
+          overrideWord: chosenEntry,
+          challengeCode: decodedFriendChallenge.code,
+          challengeMode: 'standard',
+        });
         return;
       }
-      const chosenEntry = decodedFriendChallenge.wordEntry;
-      const chosenLen: WordLength =
-        chosenEntry.word.length === 6 || chosenEntry.word.length === 7
-          ? chosenEntry.word.length
-          : 5;
+
+      let resolved = remoteMatch;
+      if (!resolved && onLookupChallengeCode && friendCodeInput.trim()) {
+        const res = await onLookupChallengeCode(friendCodeInput.trim().toUpperCase());
+        resolved = res.data;
+      }
+      if (!resolved || resolved.words.length === 0) return;
+
       launchNewSession({
         format: 'challenge',
         rated: false,
-        lengthPref: chosenLen,
+        lengthPref: resolved.wordLength,
         hardMode: setupHardMode,
-        overrideWord: chosenEntry,
-        challengeCode: decodedFriendChallenge.code,
+        challengeCode: resolved.code,
+        challengeMode: resolved.mode,
+        challengeCreator: resolved.creatorUsername,
+        challengeWords: resolved.words,
       });
+    };
+
+    const handleGenerateCustomChallenge = async () => {
+      if (customSaveBusy || !customWordsValidation.valid) return;
+      setCustomSaveBusy(true);
+      setCustomSaveError(null);
+      const code = generateCustomChallengeCode(challengeLength);
+      try {
+        if (onSaveCustomChallenge) {
+          const res = await onSaveCustomChallenge({
+            code,
+            mode: 'custom',
+            wordLength: challengeLength,
+            words: customWordsValidation.words,
+          });
+          if (!res.ok) {
+            setCustomSaveError(res.error || 'Unable to save custom challenge.');
+            return;
+          }
+        }
+        setGeneratedCustomMeta({
+          code,
+          wordLength: challengeLength,
+          wordCount: customWordsValidation.words.length,
+          words: customWordsValidation.words,
+        });
+        setCopiedChallengeCode(false);
+      } finally {
+        setCustomSaveBusy(false);
+      }
     };
 
     const modeCards = [
@@ -1227,23 +1495,23 @@ export function PlayArena({
                     id="challenge-code-input"
                     data-testid="challenge-code-input"
                     type="text"
-                    maxLength={12}
+                    maxLength={20}
                     value={friendCodeInput}
                     onChange={(e) =>
                       setFriendCodeInput(e.target.value.toUpperCase())
                     }
-                    placeholder="Friend seed (WRD-5-042)"
-                    className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-xs tracking-wider uppercase placeholder:normal-case text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                    placeholder="Seed (WRD-5-042 or WRD-C5)"
+                    className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-xs tracking-wider uppercase placeholder:normal-case text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   {hasSeedText && (
                     <button
                       type="button"
                       data-testid="join-challenge-btn"
-                      disabled={!decodedFriendChallenge?.valid}
-                      onClick={handleJoinFriendCode}
+                      disabled={!canJoinChallenge || remoteChallengeLookup.loading}
+                      onClick={() => void handleJoinFriendCode()}
                       className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                     >
-                      Play Seed
+                      {remoteChallengeLookup.loading ? 'Checking...' : 'Play Seed'}
                     </button>
                   )}
                 </div>
@@ -1295,37 +1563,99 @@ export function PlayArena({
                 </div>
               </div>
 
-              {decodedFriendChallenge && (
+              {hasSeedText && (
                 <div
+                  data-testid="challenge-lookup-status"
                   className={`text-xs ${
-                    decodedFriendChallenge.valid
+                    canJoinChallenge
                       ? 'text-emerald-400'
+                      : remoteChallengeLookup.loading
+                      ? 'text-[var(--text-secondary)]'
                       : 'text-rose-400'
                   }`}
                 >
-                  {decodedFriendChallenge.valid
-                    ? `Ready: ${decodedFriendChallenge.code} (${decodedFriendChallenge.wordLength}-Letter board)`
-                    : decodedFriendChallenge.error}
+                  {decodedFriendChallenge?.valid
+                    ? `Ready: ${decodedFriendChallenge.code} (${decodedFriendChallenge.wordLength}-Letter Standard board)`
+                    : remoteChallengeLookup.loading
+                    ? 'Looking up challenge code...'
+                    : remoteMatch
+                    ? `Ready: ${remoteMatch.code} · ${remoteMatch.words.length}-Round ${
+                        remoteMatch.mode === 'custom' ? 'Custom' : 'Standard'
+                      } Challenge by ${remoteMatch.creatorUsername} (${remoteMatch.wordLength}L)`
+                    : remoteChallengeLookup.error
+                    ? remoteChallengeLookup.error
+                    : /^WRD-C[567]-/.test(friendCodeInput.trim().toUpperCase())
+                    ? 'Challenge code not found. Verify the exact code from your friend.'
+                    : decodedFriendChallenge?.error}
                 </div>
               )}
 
               {showSeedCreator && (
                 <div
                   data-testid="challenge-setup-panel"
-                  className="p-3.5 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] space-y-3"
+                  className="p-4 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] space-y-3.5"
                 >
+                  {/* Mode Selector: Standard vs Custom Word List */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      Share a Friend Challenge Seed
-                    </span>
+                    <div className="inline-flex items-center p-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+                      <button
+                        type="button"
+                        data-testid="challenge-mode-standard"
+                        onClick={() => {
+                          setChallengeSetupMode('standard');
+                          setCustomSaveError(null);
+                        }}
+                        style={
+                          challengeSetupMode === 'standard'
+                            ? {
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-text)',
+                              }
+                            : undefined
+                        }
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                          challengeSetupMode === 'standard'
+                            ? ''
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Standard Mode
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="challenge-mode-custom"
+                        onClick={() => {
+                          setChallengeSetupMode('custom');
+                          setCustomSaveError(null);
+                        }}
+                        style={
+                          challengeSetupMode === 'custom'
+                            ? {
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-text)',
+                              }
+                            : undefined
+                        }
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                          challengeSetupMode === 'custom'
+                            ? ''
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Custom Word List (1–5)
+                      </button>
+                    </div>
+
                     <div className="flex items-center gap-1.5">
                       {([5, 6, 7] as WordLength[]).map((len) => (
                         <button
                           key={len}
                           type="button"
+                          data-testid={`challenge-length-${len}`}
                           onClick={() => {
                             setChallengeLength(len);
                             setGeneratedChallenge(generateChallengeCode(len));
+                            setGeneratedCustomMeta(null);
                             setCopiedChallengeCode(false);
                           }}
                           style={
@@ -1348,83 +1678,287 @@ export function PlayArena({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
-                    <span
-                      data-testid="generated-challenge-code"
-                      className="font-mono font-bold text-base tracking-wider text-[var(--text-primary)]"
-                    >
-                      {generatedChallenge.code}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        data-testid="regenerate-challenge-code"
-                        onClick={() => {
-                          setGeneratedChallenge(
-                            generateChallengeCode(challengeLength)
-                          );
-                          setCopiedChallengeCode(false);
-                        }}
-                        className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
+                  {challengeSetupMode === 'standard' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+                      <span
+                        data-testid="generated-challenge-code"
+                        className="font-mono font-bold text-base tracking-wider text-[var(--text-primary)]"
                       >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>New</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (navigator.clipboard?.writeText) {
-                            navigator.clipboard
-                              .writeText(generatedChallenge.code)
-                              .catch(() => {});
-                          }
-                          setCopiedChallengeCode(true);
-                          window.setTimeout(
-                            () => setCopiedChallengeCode(false),
-                            1800
-                          );
-                        }}
-                        className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
-                      >
-                        {copiedChallengeCode ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-400" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const entry = generatedChallenge.wordEntry;
-                          const len: WordLength =
-                            entry.word.length === 6 || entry.word.length === 7
-                              ? entry.word.length
-                              : 5;
-                          launchNewSession({
-                            format: 'challenge',
-                            rated: false,
-                            lengthPref: len,
-                            hardMode: setupHardMode,
-                            overrideWord: entry,
-                            challengeCode: generatedChallenge.code,
-                          });
-                        }}
-                        style={{
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-text)',
-                        }}
-                        className="px-2.5 py-1 rounded-md text-xs font-semibold"
-                      >
-                        Play
-                      </button>
+                        {generatedChallenge.code}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="regenerate-challenge-code"
+                          onClick={() => {
+                            setGeneratedChallenge(
+                              generateChallengeCode(challengeLength)
+                            );
+                            setCopiedChallengeCode(false);
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>New</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard?.writeText) {
+                              navigator.clipboard
+                                .writeText(generatedChallenge.code)
+                                .catch(() => {});
+                            }
+                            if (onSaveCustomChallenge) {
+                              void onSaveCustomChallenge({
+                                code: generatedChallenge.code,
+                                mode: 'standard',
+                                wordLength: challengeLength,
+                                words: [generatedChallenge.wordEntry.word],
+                              });
+                            }
+                            setCopiedChallengeCode(true);
+                            window.setTimeout(
+                              () => setCopiedChallengeCode(false),
+                              1800
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
+                        >
+                          {copiedChallengeCode ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const entry = generatedChallenge.wordEntry;
+                            const len: WordLength =
+                              entry.word.length === 6 || entry.word.length === 7
+                                ? entry.word.length
+                                : 5;
+                            if (onSaveCustomChallenge) {
+                              void onSaveCustomChallenge({
+                                code: generatedChallenge.code,
+                                mode: 'standard',
+                                wordLength: len,
+                                words: [entry.word],
+                              });
+                            }
+                            launchNewSession({
+                              format: 'challenge',
+                              rated: false,
+                              lengthPref: len,
+                              hardMode: setupHardMode,
+                              overrideWord: entry,
+                              challengeCode: generatedChallenge.code,
+                              challengeMode: 'standard',
+                            });
+                          }}
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-text)',
+                          }}
+                          className="px-2.5 py-1 rounded-md text-xs font-semibold"
+                        >
+                          Play
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  ) : generatedCustomMeta ? (
+                    <div
+                      data-testid="generated-custom-challenge-box"
+                      className="space-y-2.5 p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div
+                            data-testid="generated-challenge-code"
+                            className="font-mono font-bold text-base tracking-wider text-[var(--text-primary)]"
+                          >
+                            {generatedCustomMeta.code}
+                          </div>
+                          <div
+                            data-testid="custom-words-hidden-badge"
+                            className="text-[11px] text-emerald-400 font-medium mt-0.5"
+                          >
+                            Secret words hidden · {generatedCustomMeta.wordCount}-round {generatedCustomMeta.wordLength}L challenge (Unrated)
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGeneratedCustomMeta(null);
+                              setCustomWordsDraft(['']);
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            New List
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (navigator.clipboard?.writeText) {
+                                navigator.clipboard
+                                  .writeText(generatedCustomMeta.code)
+                                  .catch(() => {});
+                              }
+                              setCopiedChallengeCode(true);
+                              window.setTimeout(
+                                () => setCopiedChallengeCode(false),
+                                1800
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
+                          >
+                            {copiedChallengeCode ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="play-generated-custom-btn"
+                            onClick={() => {
+                              launchNewSession({
+                                format: 'challenge',
+                                rated: false,
+                                lengthPref: generatedCustomMeta.wordLength,
+                                hardMode: setupHardMode,
+                                challengeCode: generatedCustomMeta.code,
+                                challengeMode: 'custom',
+                                challengeCreator: profile.username,
+                                challengeWords: generatedCustomMeta.words,
+                              });
+                            }}
+                            style={{
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                            }}
+                            className="px-2.5 py-1 rounded-md text-xs font-semibold"
+                          >
+                            Play
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="custom-word-list-builder"
+                      className="space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                        <span>
+                          Enter 1–5 secret {challengeLength}-letter words (A–Z only, does not affect ranked Elo)
+                        </span>
+                        {customWordsDraft.length < 5 && (
+                          <button
+                            type="button"
+                            data-testid="add-custom-word-btn"
+                            onClick={() =>
+                              setCustomWordsDraft((prev) =>
+                                prev.length < 5 ? [...prev, ''] : prev
+                              )
+                            }
+                            style={{ color: 'var(--accent)' }}
+                            className="font-semibold inline-flex items-center gap-1 hover:underline shrink-0"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add Word</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {customWordsDraft.map((wordVal, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-mono text-[var(--text-muted)] w-4 shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <input
+                              type="text"
+                              data-testid={`custom-word-input-${idx}`}
+                              maxLength={challengeLength + 2}
+                              value={wordVal}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                setCustomWordsDraft((prev) =>
+                                  prev.map((item, i) => (i === idx ? val : item))
+                                );
+                                if (customSaveError) setCustomSaveError(null);
+                              }}
+                              placeholder={`${challengeLength}-letter word`}
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                            />
+                            {customWordsDraft.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCustomWordsDraft((prev) =>
+                                    prev.filter((_, i) => i !== idx)
+                                  )
+                                }
+                                aria-label={`Remove word ${idx + 1}`}
+                                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {!customWordsValidation.valid &&
+                        customWordsDraft.some((w) => w.trim().length > 0) && (
+                          <div
+                            data-testid="custom-word-validation-error"
+                            className="text-[11px] text-rose-400"
+                          >
+                            {customWordsValidation.errors[0]}
+                          </div>
+                        )}
+
+                      {customSaveError && (
+                        <div className="text-[11px] text-rose-400">
+                          {customSaveError}
+                        </div>
+                      )}
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          data-testid="generate-custom-challenge-btn"
+                          disabled={customSaveBusy || !customWordsValidation.valid}
+                          onClick={() => void handleGenerateCustomChallenge()}
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-text)',
+                          }}
+                          className="px-3.5 py-2 rounded-lg text-xs font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          {customSaveBusy
+                            ? 'Saving Challenge...'
+                            : 'Generate Challenge Code'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1444,7 +1978,10 @@ export function PlayArena({
                   <PlayerTag tagId={profile.equippedTag} />
                   <span
                     className="truncate font-semibold"
-                    style={{ color: profile.usernameColor || undefined }}
+                    style={getUsernameStyle(
+                      profile.usernameColor,
+                      profile.usernameFont
+                    )}
                   >
                     {profile.username}
                   </span>
@@ -1611,7 +2148,12 @@ export function PlayArena({
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-300 text-[11px] font-mono font-semibold"
               >
                 <Users className="w-3 h-3" />
-                <span>Seed {activeGame.challengeCode}</span>
+                <span>
+                  Seed {activeGame.challengeCode}
+                  {(activeGame.challengeTotalRounds || 1) > 1
+                    ? ` · Round ${(activeGame.challengeRoundIndex || 0) + 1}/${activeGame.challengeTotalRounds}`
+                    : ''}
+                </span>
               </span>
             )}
             {activeGame.format === 'daily' && (
@@ -1640,7 +2182,17 @@ export function PlayArena({
             {activeGame.format === 'blitz'
               ? `3-Minute Survival Rush (3 Strikes · Random 5–7L · Now ${activeWordLength}L / ${activeMaxGuesses} Tries)`
               : activeGame.format === 'challenge'
-              ? `Deterministic ${activeWordLength}L Head-to-Head Board (${activeMaxGuesses} Tries) · Hints Disabled`
+              ? `${
+                  activeGame.challengeMode === 'custom'
+                    ? `Custom Word List${
+                        activeGame.challengeCreator
+                          ? ` by ${activeGame.challengeCreator}`
+                          : ''
+                      } · Round ${(activeGame.challengeRoundIndex || 0) + 1}/${
+                        activeGame.challengeTotalRounds || 1
+                      }`
+                    : `Deterministic ${activeWordLength}L Head-to-Head Board`
+                } (${activeMaxGuesses} Tries) · Unrated (No Ranked Elo Change)`
               : activeGame.rated
               ? isPlacing
                 ? `Unrated (Placement ${profile.placementMatchesPlayed}/3) · Match ${placementStepNumber} (${PLACEMENT_LABELS[placementStepNumber - 1]} Pool) · ${activeWordLength}L`
@@ -1661,7 +2213,7 @@ export function PlayArena({
             </button>
           )}
 
-          {isGameOver && (
+          {(completedMatch || blitzSummary) && (
             <button
               type="button"
               onClick={() => onUpdateActiveGame(null)}
@@ -1984,7 +2536,10 @@ export function PlayArena({
                 <PlayerTag tagId={profile.equippedTag} />
                 <span
                   className="truncate font-semibold"
-                  style={{ color: profile.usernameColor || undefined }}
+                  style={getUsernameStyle(
+                    profile.usernameColor,
+                    profile.usernameFont
+                  )}
                 >
                   {profile.username}
                 </span>
@@ -2331,8 +2886,69 @@ export function PlayArena({
                 </div>
               )}
 
-              {/* Post-Game Report OR Live Rules Guide */}
-              {completedMatch && matchReview ? (
+              {/* Post-Game Report OR Intermediate Challenge Round Summary OR Live Rules Guide */}
+              {isRoundCompletePendingNext && challengeRoundResults.length > 0 ? (
+                <div
+                  data-testid="challenge-round-complete"
+                  className="pt-4 border-t border-[var(--border-subtle)] space-y-4"
+                >
+                  {(() => {
+                    const lastRes =
+                      challengeRoundResults[challengeRoundResults.length - 1];
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-sm font-bold ${
+                              lastRes.won ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            Round {challengeRoundIndex + 1}/{challengeTotalRounds}{' '}
+                            {lastRes.won
+                              ? `Solved (${lastRes.guessesUsed}/${activeMaxGuesses})`
+                              : lastRes.resigned
+                              ? 'Gave Up'
+                              : 'Missed'}
+                          </span>
+                          <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                            Unrated
+                          </span>
+                        </div>
+
+                        <div className="p-3 rounded-lg bg-[var(--bg-sidebar)] flex items-center justify-between">
+                          <div>
+                            <div className="text-[11px] text-[var(--text-secondary)]">
+                              Round {challengeRoundIndex + 1} Word
+                            </div>
+                            <div className="font-mono font-bold text-lg tracking-wider text-[var(--text-primary)]">
+                              {lastRes.word}
+                            </div>
+                          </div>
+                          <div className="text-right text-[11px] text-[var(--text-secondary)]">
+                            Next round word stays hidden
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="next-challenge-round-btn"
+                          onClick={handleAdvanceChallengeRound}
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-text)',
+                          }}
+                          className="w-full py-2.5 px-4 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-90"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>
+                            Next Round ({challengeRoundIndex + 2}/{challengeTotalRounds})
+                          </span>
+                        </button>
+                      </>
+                    );
+                  })()}
+                </div>
+              ) : completedMatch && matchReview ? (
                 <div
                   data-testid="round-summary"
                   className="pt-4 border-t border-[var(--border-subtle)] space-y-4"
@@ -2515,7 +3131,7 @@ export function PlayArena({
                     </div>
                   )}
 
-                  {/* Friend Challenge Comparison Card */}
+                  {/* Friend Challenge Comparison Card (including multi-round custom series summary) */}
                   {completedMatch.challengeCode && (
                     <div
                       data-testid="challenge-comparison-card"
@@ -2527,12 +3143,45 @@ export function PlayArena({
                             className="w-3.5 h-3.5"
                             style={{ color: 'var(--accent)' }}
                           />
-                          <span>Friend Challenge Card</span>
+                          <span>
+                            {challengeRoundResults.length > 1
+                              ? `Challenge Series (${challengeRoundResults.filter((r) => r.won).length}/${challengeRoundResults.length} Solved)`
+                              : 'Friend Challenge Card'}
+                          </span>
                         </div>
                         <span className="font-mono text-[11px] font-bold text-[var(--accent)]">
                           {completedMatch.challengeCode}
                         </span>
                       </div>
+
+                      {challengeRoundResults.length > 1 && (
+                        <div
+                          data-testid="challenge-series-results"
+                          className="space-y-1 text-xs"
+                        >
+                          {challengeRoundResults.map((rr, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)]"
+                            >
+                              <span className="font-mono font-bold text-[var(--text-primary)]">
+                                {rIdx + 1}. {rr.word}
+                              </span>
+                              <span
+                                className={`font-mono font-semibold ${
+                                  rr.won ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {rr.resigned
+                                  ? 'Gave Up'
+                                  : rr.won
+                                  ? `${rr.guessesUsed}/${activeMaxGuesses}`
+                                  : `X/${activeMaxGuesses}`}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-3 gap-2 text-center">
                         <div className="p-2 rounded-lg bg-[var(--bg-surface)]">

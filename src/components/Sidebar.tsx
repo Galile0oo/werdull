@@ -8,6 +8,7 @@ import {
   Home,
   Lock,
   LogOut,
+  MessageSquare,
   Palette,
   Puzzle,
   Shield,
@@ -20,6 +21,7 @@ import {
 import { Club, ModerationState, NavTab, PlayerProfile } from '../types/game';
 import { formatRemainingBan, isUserBanned } from '../utils/moderation';
 import { isTournamentUnlocked } from '../utils/tournaments';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { getLeagueTier } from '../utils/wordleEngine';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
@@ -56,6 +58,7 @@ export const NAV_ITEMS: {
   { id: 'leaderboard', label: 'Leaderboard', mobileLabel: 'Ranks', icon: Trophy },
   { id: 'clubs', label: 'Clubs', mobileLabel: 'Clubs', icon: Shield },
   { id: 'community', label: 'Community', mobileLabel: 'Feed', icon: Users },
+  { id: 'social', label: 'Messages', mobileLabel: 'Chat', icon: MessageSquare },
   { id: 'profile', label: 'Profile', mobileLabel: 'Profile', icon: User },
   { id: 'customize', label: 'Customize', mobileLabel: 'Theme', icon: Palette },
 ];
@@ -241,7 +244,10 @@ export function Sidebar({
                   <PlayerTag tagId={profile.equippedTag} />
                   <span
                     className="truncate"
-                    style={{ color: profile.usernameColor || undefined }}
+                    style={getUsernameStyle(
+                      profile.usernameColor,
+                      profile.usernameFont
+                    )}
                   >
                     {profile.username}
                   </span>
@@ -299,10 +305,10 @@ export function Sidebar({
         </div>
       </aside>
 
-      {/* Mobile Compact 2-Row Bottom Navigation (10 tabs, 5x2 grid) */}
+      {/* Mobile Compact 2-Row Bottom Navigation (11 tabs, 6x2 grid) */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--bg-sidebar)] border-t border-[var(--border-subtle)] grid grid-cols-5 items-center py-1 px-1"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--bg-sidebar)] border-t border-[var(--border-subtle)] grid grid-cols-6 items-center py-1 px-1"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

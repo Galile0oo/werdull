@@ -7,19 +7,31 @@ import {
   Palette,
   RotateCcw,
   Sparkles,
+  Type,
 } from 'lucide-react';
 import {
   DEFAULT_AVATAR,
   PROFILE_BANNERS,
   USERNAME_COLOR_PALETTE,
 } from '../data/mockData';
-import { PlayerProfile, ThemePresetId, ThemeSettings, TileStatus } from '../types/game';
+import {
+  PlayerProfile,
+  ThemePresetId,
+  ThemeSettings,
+  TileStatus,
+  UsernameFontId,
+} from '../types/game';
 import {
   DEFAULT_THEME_SETTINGS,
   getContrastTextHex,
   TILE_PRESETS,
   UI_THEMES,
 } from '../utils/themes';
+import {
+  getUsernameStyle,
+  normalizeUsernameFontId,
+  USERNAME_FONT_OPTIONS,
+} from '../utils/usernameFonts';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
 import { PlayerTag } from './PlayerTag';
@@ -32,6 +44,7 @@ interface ThemeCustomizerProps {
     avatar: string;
     bannerId: string;
     usernameColor?: string;
+    usernameFont?: UsernameFontId;
   }) => void;
   onToggleSwapKeys: () => void;
 }
@@ -100,6 +113,7 @@ export function ThemeCustomizer({
       avatar: draftAvatar,
       bannerId: profile.bannerId,
       usernameColor: profile.usernameColor,
+      usernameFont: profile.usernameFont,
     });
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 2000);
@@ -107,6 +121,7 @@ export function ThemeCustomizer({
 
   const activeBanner =
     PROFILE_BANNERS.find((b) => b.id === profile.bannerId) || PROFILE_BANNERS[0];
+  const activeFontId = normalizeUsernameFontId(profile.usernameFont);
   const hasUnsavedAvatar = draftAvatar !== profile.avatar;
 
   return (
@@ -117,7 +132,7 @@ export function ThemeCustomizer({
             Customize Werdull
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Choose your Website Interface Skin, Username Color, Tile Colors, Avatar, and Keyboard Layout
+            Choose your Website Interface Skin, Username Color &amp; Font, Tile Colors, Avatar, and Keyboard Layout
           </p>
         </div>
 
@@ -284,7 +299,10 @@ export function ThemeCustomizer({
                     <PlayerTag tagId={profile.equippedTag} />
                     <span
                       className="truncate"
-                      style={{ color: profile.usernameColor || '#FFFFFF' }}
+                      style={getUsernameStyle(
+                        profile.usernameColor || '#FFFFFF',
+                        activeFontId
+                      )}
                     >
                       {profile.username}
                     </span>
@@ -338,6 +356,7 @@ export function ThemeCustomizer({
                           avatar: draftAvatar,
                           bannerId: profile.bannerId,
                           usernameColor: swatch.hex,
+                          usernameFont: activeFontId,
                         })
                       }
                       className={`p-2 rounded-lg border flex flex-col items-center gap-1 transition-all ${
@@ -359,6 +378,65 @@ export function ThemeCustomizer({
               </div>
             </div>
 
+            {/* Curated Username Font Selector (8 options) */}
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                  <Type className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Username Font ({USERNAME_FONT_OPTIONS.length} Curated Styles)</span>
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  Visible to everyone on Leaderboard, Community, Clubs &amp; Profile
+                </span>
+              </div>
+
+              <div
+                data-testid="username-font-palette"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+              >
+                {USERNAME_FONT_OPTIONS.map((font) => {
+                  const selected = activeFontId === font.id;
+                  return (
+                    <button
+                      key={font.id}
+                      type="button"
+                      data-testid={`username-font-${font.id}`}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        onUpdateAppearance({
+                          avatar: draftAvatar,
+                          bannerId: profile.bannerId,
+                          usernameColor: profile.usernameColor,
+                          usernameFont: font.id,
+                        })
+                      }
+                      className={`p-2.5 rounded-lg border text-left transition-all ${
+                        selected
+                          ? 'border-[var(--accent)] bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]'
+                      }`}
+                    >
+                      <div
+                        className="text-sm font-bold text-[var(--text-primary)] truncate"
+                        style={getUsernameStyle(
+                          profile.usernameColor || '#F3F2EE',
+                          font.id
+                        )}
+                      >
+                        {profile.username}
+                      </div>
+                      <div className="mt-1 text-[11px] font-medium text-[var(--text-secondary)]">
+                        {font.name}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        {font.category}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Profile Banner Gradients (10 options) */}
             <div className="pt-3 border-t border-[var(--border-subtle)]">
               <div className="text-xs font-semibold text-[var(--text-primary)] mb-2.5">
@@ -374,6 +452,7 @@ export function ThemeCustomizer({
                         avatar: draftAvatar,
                         bannerId: ban.id,
                         usernameColor: profile.usernameColor,
+                        usernameFont: activeFontId,
                       })
                     }
                     style={{
@@ -562,7 +641,10 @@ export function ThemeCustomizer({
                 />
                 <span
                   className="truncate"
-                  style={{ color: profile.usernameColor || '#FFFFFF' }}
+                  style={getUsernameStyle(
+                    profile.usernameColor || '#FFFFFF',
+                    activeFontId
+                  )}
                 >
                   {profile.username}
                 </span>

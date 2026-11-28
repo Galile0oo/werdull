@@ -6,18 +6,27 @@ import {
   clearSessionBoard,
   gradientNameToBannerId,
   loadSessionBoard,
+  mapChatMessageRow,
+  mapChatRoomRow,
   mapClubRowToClub,
   mapCommunityRowToPost,
+  mapCustomChallengeRow,
   mapSupabaseRowToStoredAccount,
   saveSessionBoard,
 } from './supabaseService';
 import { ActiveGameSession } from '../types/game';
 import { StoredAccountData } from '../utils/auth';
 
-test('toWerdullAuthEmail converts usernames to @werdull.app and preserves emails', () => {
+test('toWerdullAuthEmail converts plain and spaced/punctuated usernames to @werdull.app and preserves emails', () => {
   assert.equal(toWerdullAuthEmail('TacticsPro_9'), 'tacticspro_9@werdull.app');
   assert.equal(toWerdullAuthEmail('  GrandMaster '), 'grandmaster@werdull.app');
   assert.equal(toWerdullAuthEmail('Player@Example.COM'), 'player@example.com');
+
+  const spacedA = toWerdullAuthEmail('  John   Doe!  ');
+  const spacedB = toWerdullAuthEmail('john doe!');
+  assert.equal(spacedA, spacedB);
+  assert.match(spacedA, /^u\.[0-9a-f]+@werdull\.app$/);
+  assert.notEqual(spacedA, toWerdullAuthEmail('john doe?'));
 });
 
 test('bannerIdToGradientName and gradientNameToBannerId round-trip plain color names', () => {
@@ -28,7 +37,7 @@ test('bannerIdToGradientName and gradientNameToBannerId round-trip plain color n
   assert.equal(gradientNameToBannerId('unknown'), 'obsidian-grid');
 });
 
-test('mapSupabaseRowToStoredAccount maps profiles columns accurately', () => {
+test('mapSupabaseRowToStoredAccount maps profiles columns accurately including username_font', () => {
   const mapped = mapSupabaseRowToStoredAccount(
     {
       id: 'user-123',
@@ -41,6 +50,7 @@ test('mapSupabaseRowToStoredAccount maps profiles columns accurately', () => {
       bio: 'Endgame specialist',
       title: 'CM',
       username_color: '#81B64C',
+      username_font: 'orbitron',
       banner_gradient: 'Emerald',
       avatar_url: 'https://example.com/a.png',
     },
@@ -57,9 +67,17 @@ test('mapSupabaseRowToStoredAccount maps profiles columns accurately', () => {
   assert.equal(mapped.profile.bio, 'Endgame specialist');
   assert.equal(mapped.profile.equippedTag, 'CM');
   assert.equal(mapped.profile.usernameColor, '#81B64C');
+  assert.equal(mapped.profile.usernameFont, 'orbitron');
   assert.equal(mapped.profile.bannerId, 'emerald-arena');
   assert.equal(mapped.profile.avatar, 'https://example.com/a.png');
   assert.equal(mapped.profile.placementMatchesPlayed, 3);
+
+  const fallbackFont = mapSupabaseRowToStoredAccount({
+    id: 'user-456',
+    username: 'PlainPlayer',
+    username_font: 'unknown_font',
+  });
+  assert.equal(fallbackFont.profile.usernameFont, 'default');
 });
 
 test('mapCommunityRowToPost and mapClubRowToClub handle flexible Supabase rows', () => {
@@ -71,6 +89,7 @@ test('mapCommunityRowToPost and mapClubRowToClub handle flexible Supabase rows',
     wins: 8,
     losses: 2,
     club_id: 'c1',
+    username_font: 'playfair',
   });
   const profilesById = new Map<string, StoredAccountData>([['u1', author]]);
   const clubTags = new Map<string, string>([['c1', 'ENDG']]);
@@ -98,6 +117,7 @@ test('mapCommunityRowToPost and mapClubRowToClub handle flexible Supabase rows',
     clubTags
   );
   assert.equal(post.authorName, 'SolverOne');
+  assert.equal(post.authorUsernameFont, 'playfair');
   assert.equal(post.authorClubTag, 'ENDG');
   assert.equal(post.caption, 'Solved in 3 guesses!');
   assert.equal(post.likes, 4);
@@ -163,4 +183,43 @@ test('sessionStorage board helpers scope activeGame per userId and clear cleanly
   } finally {
     (globalThis as { window?: unknown }).window = prevWindow;
   }
+});
+
+test('mapChatRoomRow, mapChatMessageRow, and mapCustomChallengeRow normalize Supabase payloads cleanly', () => {
+  const room = mapChatRoomRow({
+    id: 'room-1',
+    name: 'Word Masters',
+    is_group: true,
+    member_ids: ['u1', 'u2', 'u1'],
+    created_by: 'u1',
+  });
+  assert.equal(room.id, 'room-1');
+  assert.equal(room.name, 'Word Masters');
+  assert.equal(room.isGroup, true);
+  assert.deepEqual(room.memberIds, ['u1', 'u2']);
+
+  const msg = mapChatMessageRow({
+    id: 'msg-1',
+    room_id: 'room-1',
+    sender_id: 'u1',
+    sender_username: 'Pro Player!',
+    content: 'Ready for a 5L challenge?',
+  });
+  assert.equal(msg.roomId, 'room-1');
+  assert.equal(msg.senderUsername, 'Pro Player!');
+  assert.equal(msg.content, 'Ready for a 5L challenge?');
+
+  const challenge = mapCustomChallengeRow({
+    id: 'ch-1',
+    code: 'wrd-c5-abcd',
+    creator_id: 'u1',
+    creator_username: 'Pro Player!',
+    mode: 'custom',
+    word_length: 5,
+    words: ['apple', 'CRANE', 'bad', '12345'],
+  });
+  assert.equal(challenge.code, 'WRD-C5-ABCD');
+  assert.equal(challenge.mode, 'custom');
+  assert.equal(challenge.wordLength, 5);
+  assert.deepEqual(challenge.words, ['APPLE', 'CRANE']);
 });

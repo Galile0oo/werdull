@@ -11,7 +11,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { ALL_COUNTRIES, CountryOption } from '../data/countries';
-import { checkUsernameAvailability } from '../utils/auth';
+import {
+  checkUsernameAvailability,
+  normalizeUsername,
+} from '../utils/auth';
 import { CountrySelect } from './CountrySelect';
 import { WerdullLogo } from './WerdullLogo';
 
@@ -81,7 +84,9 @@ export function AuthPortal({
     setSubmitError(null);
 
     if (tab === 'signup') {
-      const check = checkUsernameAvailability(identifier, knownUsernames);
+      const normalized = normalizeUsername(identifier);
+      setIdentifier(normalized);
+      const check = checkUsernameAvailability(normalized, knownUsernames);
       if (!check.valid || !check.available) {
         setSubmitError(
           check.error || 'Please choose a valid, available username.'
@@ -95,7 +100,7 @@ export function AuthPortal({
       setSubmitting(true);
       try {
         const res = await onSignUp({
-          username: identifier.trim(),
+          username: normalized,
           password,
           country,
         });
@@ -285,7 +290,7 @@ export function AuthPortal({
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               {tab === 'signup'
-                ? 'Choose a unique handle (2–16 letters, numbers, or underscores).'
+                ? 'Choose a unique handle (3–18 chars: letters, numbers, single spaces, _ - ! ? .).'
                 : needs2fa
                 ? 'Enter the 6-digit authenticator code or one of your backup recovery codes.'
                 : 'Sign in with your Werdull username or email and password.'}
@@ -306,16 +311,21 @@ export function AuthPortal({
                     id="auth-username"
                     type="text"
                     autoComplete="username"
-                    maxLength={tab === 'signup' ? 24 : 80}
+                    maxLength={tab === 'signup' ? 32 : 80}
                     value={identifier}
                     onChange={(e) => {
                       setIdentifier(e.target.value);
                       if (submitError) setSubmitError(null);
                     }}
+                    onBlur={() => {
+                      if (tab === 'signup' && identifier.trim()) {
+                        setIdentifier((v) => normalizeUsername(v));
+                      }
+                    }}
                     placeholder={
                       tab === 'signup'
-                        ? 'e.g. TacticsPro_9'
-                        : 'e.g. TacticsPro_9 or you@example.com'
+                        ? 'e.g. Tactics Pro!'
+                        : 'e.g. Tactics Pro! or you@example.com'
                     }
                     className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
                   />
@@ -333,7 +343,15 @@ export function AuthPortal({
                       {liveUsernameCheck.valid && liveUsernameCheck.available ? (
                         <>
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Username is available</span>
+                          <span>
+                            Username is available
+                            {liveUsernameCheck.normalized !== identifier && (
+                              <span className="text-[var(--text-secondary)]">
+                                {' '}
+                                (saved as &ldquo;{liveUsernameCheck.normalized}&rdquo;)
+                              </span>
+                            )}
+                          </span>
                         </>
                       ) : (
                         <>

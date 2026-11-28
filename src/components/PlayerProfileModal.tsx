@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
-import { Swords, UserCheck, UserPlus, X } from 'lucide-react';
+import { MessageSquare, Swords, UserCheck, UserPlus, X } from 'lucide-react';
 import { PlayerModalTarget, PlayerProfile } from '../types/game';
 import { getSimulatedHeadToHead } from '../utils/auth';
 import { resolveCountryCode } from '../utils/countryFlags';
+import { getUsernameStyle } from '../utils/usernameFonts';
 import { getLeagueTier } from '../utils/wordleEngine';
 import { Avatar } from './Avatar';
 import { CountryFlag } from './CountryFlag';
@@ -14,6 +15,7 @@ interface PlayerProfileModalProps {
   currentUser: PlayerProfile;
   isFriend: boolean;
   onToggleFriend: (target: PlayerModalTarget) => void;
+  onMessagePlayer?: (target: PlayerModalTarget) => void;
   onClose: () => void;
 }
 
@@ -22,6 +24,7 @@ export function PlayerProfileModal({
   currentUser,
   isFriend,
   onToggleFriend,
+  onMessagePlayer,
   onClose,
 }: PlayerProfileModalProps) {
   useEffect(() => {
@@ -76,11 +79,10 @@ export function PlayerProfileModal({
                 <ClubTagBadge tag={target.clubTag} />
                 <PlayerTag tagId={target.equippedTag} />
                 <h2
-                  style={
-                    target.usernameColor
-                      ? { color: target.usernameColor }
-                      : undefined
-                  }
+                  style={getUsernameStyle(
+                    target.usernameColor,
+                    target.usernameFont
+                  )}
                   className="font-display font-bold text-lg text-[var(--text-primary)] truncate"
                 >
                   {target.username}
@@ -170,7 +172,7 @@ export function PlayerProfileModal({
         )}
 
         {!target.isCurrentUser && (
-          <div className="flex items-center justify-end gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => onToggleFriend(target)}
@@ -179,7 +181,7 @@ export function PlayerProfileModal({
                   ? { backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }
                   : undefined
               }
-              className={`w-full py-2.5 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90 ${
+              className={`flex-1 py-2.5 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90 whitespace-nowrap ${
                 isFriend
                   ? 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
                   : ''
@@ -188,7 +190,7 @@ export function PlayerProfileModal({
               {isFriend ? (
                 <>
                   <UserCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Friends · Remove Friend</span>
+                  <span>Friends · Remove</span>
                 </>
               ) : (
                 <>
@@ -197,6 +199,24 @@ export function PlayerProfileModal({
                 </>
               )}
             </button>
+
+            {onMessagePlayer && (
+              <button
+                type="button"
+                data-testid="modal-message-player-btn"
+                onClick={() => {
+                  onMessagePlayer(target);
+                  onClose();
+                }}
+                className="py-2.5 px-4 rounded-lg text-xs font-semibold bg-[var(--bg-sidebar)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <MessageSquare
+                  className="w-4 h-4"
+                  style={{ color: 'var(--accent)' }}
+                />
+                <span>Message</span>
+              </button>
+            )}
           </div>
         )}
       </div>
